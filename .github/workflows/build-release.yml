@@ -1,7 +1,7 @@
 name: Build PS5LM App
 
 # Manual build. Copied from the project's own "Native app validation" ps5-title job,
-# plus one step that saves the finished app for download.
+# with the browser chat page included and a step that saves the finished app.
 on:
   workflow_dispatch:
 
@@ -45,7 +45,11 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git submodule update --init --depth 1
       - name: Build patched RADV and title, inspect ELF and FSELF
-        run: scripts/test-native-build.sh
+        run: |
+          # Include the browser chat page (the test build leaves it out).
+          sed -i 's/^export PS5LM_PREBUILT_UI=OFF$/export PS5LM_PREBUILT_UI=ON/' scripts/test-native-build.sh
+          grep -q '^export PS5LM_PREBUILT_UI=ON$' scripts/test-native-build.sh
+          scripts/test-native-build.sh
       - name: State the full-build validation boundary
         if: always()
         run: |
@@ -53,9 +57,16 @@ jobs:
           echo 'Builds the pinned public SDK/runtime, patched RADV, UI and app title; checks ELF/FSELF structure.' >> "$GITHUB_STEP_SUMMARY"
           echo 'Build tools and checksum-verified public SDK/driver dependencies download; no model or proprietary firmware is needed.' >> "$GITHUB_STEP_SUMMARY"
           echo 'This is static cross-build validation, not console boot, Vulkan execution, PS5 emulation or model inference.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Check the chat page is included
+        run: |
+          if find build/app-ps5 -path "*ui*" -name "index.html*" | grep -q .; then
+            echo "## Browser chat page: included" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Browser chat page: NOT found - do not install this build, tell Claude" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Upload PS5LM app
         uses: actions/upload-artifact@v4
         with:
-          name: ps5lm-app-PPSA99575
+          name: ps5lm-app-PPSA99575-with-chat
           path: build/app-ps5/title/PPSA99575
           if-no-files-found: error
