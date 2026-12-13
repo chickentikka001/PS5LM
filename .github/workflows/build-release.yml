@@ -1,0 +1,22 @@
+name: Build PS5LM App
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build PS5LM
+        run: bash scripts/test-native-build.sh
+
+      - name: Upload PPSA99575 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps5lm-app-main
+          path: build/app-ps5/title/PPSA99575
