@@ -406,18 +406,23 @@ index 1be1008..77b58f6 100644
                  for (size_t ip = 0; ip < l.experts.size(); ++ip) {
                      ggml_tensor * bank   = g.banks[ip];
                      ggml_tensor * cached = ggml_view_3d(ctx, bank, bank->ne[0], bank->ne[1], g.n_slots + n_zero, bank->nb[1], bank->nb[2], 0);
-@@ -2179,6 +2211,10 @@ struct llama_moe_cache::impl {
+@@ -2179,6 +2211,15 @@ struct llama_moe_cache::impl {
          const group  & g = groups[l.ig];
          const device & d = devices[g.id];
  
-+        if (l.pack && (d.direct_vram || l.pack_stride <= d.staging_size)) {
++        // MoE pack: above this many missed experts, read the model file instead (LLAMA_MOE_PACK_MAX_MISS, 0: never)
++        static const size_t max_miss = [] {
++            const char * e = getenv("LLAMA_MOE_PACK_MAX_MISS");
++            return e != nullptr && *e != '\0' ? (size_t) strtoul(e, nullptr, 10) : (size_t) 0;
++        }();
++        if (l.pack && (max_miss == 0 || fills.size() <= max_miss) && (d.direct_vram || l.pack_stride <= d.staging_size)) {
 +            return read_fills_pack(backend, l, g, d, il);
 +        }
 +
          if (d.direct_vram) {
              reqs.clear();
              size_t bytes = 0;
-@@ -2287,6 +2323,87 @@ struct llama_moe_cache::impl {
+@@ -2287,6 +2328,95 @@ struct llama_moe_cache::impl {
          return bytes;
      }
  
@@ -425,6 +430,13 @@ index 1be1008..77b58f6 100644
 +    size_t read_fills_pack(ggml_backend_t backend, const layer & l, const group & g, const device & d, int32_t il) {
 +        const size_t n_t    = l.experts.size();
 +        const size_t stride = (size_t) l.pack_stride;
++
++        // experts per read request (LLAMA_MOE_PACK_RUN, 0: no limit). The read pool shares out whole requests
++        // and only from 4 of them, so one long merged run is read by a single thread
++        static const size_t max_run = [] {
++            const char * e = getenv("LLAMA_MOE_PACK_RUN");
++            return e != nullptr && *e != '\0' ? (size_t) strtoul(e, nullptr, 10) : (size_t) 1;
++        }();
 +
 +        uint8_t * staging = d.direct_vram ? nullptr : (uint8_t *) ggml_backend_buffer_get_base(d.staging.get());
 +        GGML_ASSERT(d.direct_vram || staging != nullptr);
@@ -485,7 +497,8 @@ index 1be1008..77b58f6 100644
 +                }
 +            }
 +            // the fills are in expert order: experts that follow each other in the pack are one read
-+            if (!reqs.empty() && reqs.back().offs + reqs.back().size == offs && reqs.back().iov + reqs.back().n_iov == first) {
++            if (!reqs.empty() && reqs.back().offs + reqs.back().size == offs && reqs.back().iov + reqs.back().n_iov == first &&
++                    (max_run == 0 || reqs.back().size < max_run*stride)) {
 +                reqs.back().size  += stride;
 +                reqs.back().n_iov += (uint32_t) n_t;
 +            } else {
