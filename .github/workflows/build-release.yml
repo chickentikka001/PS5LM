@@ -70,3 +70,9 @@ jobs:
           name: ps5lm-app-PPSA99575-with-chat
           path: build/app-ps5/title/PPSA99575
           if-no-files-found: error
+      - name: Upload package-signed eboot (for APR packages)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps5lm-eboot-ppr
+          path: build/app-ps5/eboot-ppr.bin
+          if-no-files-found: warn

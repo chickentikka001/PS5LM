@@ -1,0 +1,552 @@
+diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
+index 75c8270..031efdb 100644
+--- a/src/llama-mmap.cpp
++++ b/src/llama-mmap.cpp
+@@ -9,12 +9,14 @@
+ #include <stdexcept>
+ #include <cerrno>
+ #include <algorithm>
++#include <atomic>
+ 
+ #ifdef __has_include
+     #if __has_include(<unistd.h>)
+         #include <unistd.h>
+         #include <fcntl.h>
+         #include <sys/stat.h>
++        #include <sys/uio.h>
+         #if defined(_POSIX_MAPPED_FILES)
+             #include <sys/mman.h>
+         #endif
+@@ -754,6 +756,78 @@ void llama_file::read_raw(void * ptr, size_t len) { pimpl->read_raw(ptr, len); }
+ void llama_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->read_raw_unsafe(ptr, len); }
+ void llama_file::read_at(size_t offset, void * ptr, size_t len) const { pimpl->read_at(offset, ptr, len); }
+ 
++void llama_file::read_at_iov(size_t offset, const llama_iov * iov, size_t n_iov) const {
++    size_t total = 0;
++    for (size_t i = 0; i < n_iov; ++i) {
++        total += iov[i].len;
++    }
++    if (offset > size() || total > size() - offset) {
++        throw std::runtime_error(format("read of %zu bytes at offset %zu is outside of file '%s' (%zu bytes)", total, offset, path(), size()));
++    }
++#if !defined(_WIN32)
++    // set once preadv fails other than by EINTR: the system may not allow it, the plain reads below still work
++    static std::atomic<bool> no_preadv{false};
++    if (!has_direct_io() && n_iov > 0 && !no_preadv.load(std::memory_order_relaxed)) {
++        // one system call for the whole range: preadv fills the buffers in order, a short read continues where it stopped
++        const int rfd = file_id();
++        struct iovec vec[64];
++        size_t i    = 0;  // first buffer not filled yet
++        size_t skip = 0;  // bytes of buffer i already filled
++        size_t done = 0;
++        while (done < total) {
++            int n = 0;
++            for (size_t j = i; j < n_iov && n < 64; ++j) {
++                const size_t off = j == i ? skip : 0;
++                if (iov[j].len - off == 0) {
++                    continue;
++                }
++                vec[n].iov_base = (char *) iov[j].ptr + off;
++                vec[n].iov_len  = iov[j].len - off;
++                ++n;
++            }
++            const ssize_t ret = preadv(rfd, vec, n, (off_t) (offset + done));
++            if (ret == -1) {
++                if (errno == EINTR) {
++                    continue;
++                }
++                if (done == 0) {
++                    if (!no_preadv.exchange(true)) {
++                        LLAMA_LOG_WARN("%s: preadv failed on '%s' (%s): one read per buffer from now on\n", __func__, path(), strerror(errno));
++                    }
++                    break;
++                }
++                throw std::runtime_error(format("read error at offset %zu of file '%s': %s", offset + done, path(), strerror(errno)));
++            }
++            if (ret == 0) {
++                throw std::runtime_error(format("unexpectedly reached end of file '%s' at offset %zu", path(), offset + done));
++            }
++            done += (size_t) ret;
++            size_t left = (size_t) ret;
++            while (left > 0 && i < n_iov) {
++                const size_t room = iov[i].len - skip;
++                if (left >= room) {
++                    left -= room;
++                    ++i;
++                    skip = 0;
++                } else {
++                    skip += left;
++                    left  = 0;
++                }
++            }
++        }
++        if (done == total) {
++            return;
++        }
++    }
++#endif
++    // no scatter read here: one read per buffer
++    size_t offs = offset;
++    for (size_t i = 0; i < n_iov; ++i) {
++        read_at(offs, iov[i].ptr, iov[i].len);
++        offs += iov[i].len;
++    }
++}
++
+ uint32_t llama_file::read_u32() { return pimpl->read_u32(); }
+ 
+ void llama_file::write_raw(const void * ptr, size_t len) const { pimpl->write_raw(ptr, len); }
+diff --git a/src/llama-mmap.h b/src/llama-mmap.h
+index 257282c..3702bbb 100644
+--- a/src/llama-mmap.h
++++ b/src/llama-mmap.h
+@@ -11,6 +11,12 @@
+ 
+ struct llama_file;
+ struct llama_mmap;
++
++// one destination of a scatter read, see llama_file::read_at_iov
++struct llama_iov {
++    void * ptr;
++    size_t len;
++};
+ struct llama_mlock;
+ 
+ using llama_files  = std::vector<std::unique_ptr<llama_file>>;
+@@ -35,6 +41,8 @@ struct llama_file {
+     void read_aligned_chunk(void * dest, size_t size);
+     // read len bytes at an absolute offset, without the cursor that seek() and read_raw() share; throws on a short read
+     void read_at(size_t offset, void * ptr, size_t len) const;
++    // read one contiguous range at an absolute offset into several buffers, in order (one preadv where the system has it); throws on a short read
++    void read_at_iov(size_t offset, const llama_iov * iov, size_t n_iov) const;
+     uint32_t read_u32();
+ 
+     void write_raw(const void * ptr, size_t len) const;
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 53e51c2..31e2063 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -44,6 +44,16 @@
+ #include <string>
+ #include <vector>
+ 
++// one range read: a scatter read (MoE pack) or a plain one
++static void llama_read_req_do(const llama_file & file, const llama_read_req & req) {
++    if (req.n_iov > 0) {
++        file.read_at_iov(req.offs, req.iov, req.n_iov);
++    } else {
++        file.read_at(req.offs, req.dst, req.size);
++    }
++}
++
++
+ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params) {
+     switch (arch) {
+         case LLM_ARCH_CLIP:
+@@ -2469,6 +2479,14 @@ struct llama_model::impl {
+     llama_files files;
+     std::unordered_map<const ggml_tensor *, llama_model_loader::stream_src> stream_srcs;
+     std::unordered_set<const ggml_context *> stream_ctxs; // their tensors have no data
++    // MoE pack: where the experts of each streamed expert tensor are in the pack file (the last of files)
++    struct pack_src {
++        uint16_t file;
++        uint64_t base;
++        uint64_t stride;
++        uint64_t sub;
++    };
++    std::unordered_map<const ggml_tensor *, pack_src> pack_srcs;
+     size_t stream_bytes = 0;
+     bool has_stream_experts = false;
+ 
+@@ -3381,6 +3399,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+         pimpl->apr = std::make_unique<ps5_apr_engine>();
+         pimpl->apr->init(pimpl->files);
+ #endif
++        load_moe_pack();
+     }
+ 
+     return true;
+@@ -3873,7 +3892,7 @@ struct parallel_pread_pool {
+                             if (req.file >= files->size()) {
+                                 throw std::runtime_error(format("llama_model::read_ranges: no open model file %u", (unsigned) req.file));
+                             }
+-                            (*files)[req.file]->read_at(req.offs, req.dst, req.size);
++                            llama_read_req_do(*(*files)[req.file], req);
+                         }
+                     } catch (...) {
+                         std::lock_guard<std::mutex> elk(err_mtx);
+@@ -3897,7 +3916,7 @@ struct parallel_pread_pool {
+                 if (req.file >= files.size()) {
+                     throw std::runtime_error(format("llama_model::read_ranges: no open model file %u", (unsigned) req.file));
+                 }
+-                files[req.file]->read_at(req.offs, req.dst, req.size);
++                llama_read_req_do(*files[req.file], req);
+             }
+             return;
+         }
+@@ -3961,7 +3980,7 @@ void llama_model::read_ranges(const llama_read_req * reqs, size_t n,
+         if (req.file >= pimpl->files.size()) {
+             throw std::runtime_error(format("%s: no open model file %u: the model was not loaded with moe_stream", __func__, (unsigned) req.file));
+         }
+-        pimpl->files[req.file]->read_at(req.offs, req.dst, req.size);
++        llama_read_req_do(*pimpl->files[req.file], req);
+     }
+ }
+ 
+@@ -3999,6 +4018,112 @@ void llama_model::prefetch_ranges(const llama_read_req * reqs, size_t n) const {
+ #endif
+ }
+ 
++bool llama_model::pack_src(const ggml_tensor * t, uint16_t & file, uint64_t & base, uint64_t & stride, uint64_t & sub) const {
++    const auto it = pimpl->pack_srcs.find(t);
++    if (it == pimpl->pack_srcs.end()) {
++        return false;
++    }
++    file   = it->second.file;
++    base   = it->second.base;
++    stride = it->second.stride;
++    sub    = it->second.sub;
++    return true;
++}
++
++// MoE pack (tools/moepack/moepack.py): the routed experts of each layer rewritten so that expert e of all the
++// expert tensors of a layer (gate, up, down) are next to each other, one read for a missed expert instead of one per tensor
++//
++//   "MOEPACK1", u32 version (1), u32 n_entries, u64 data_start, u64 reserved
++//   n_entries times: u16 name_len, name, u64 base, u64 stride, u64 sub, u64 expert_size, u32 n_expert
++//
++// the pack only adds a copy: anything that does not match the model leaves it unused, the model file is read as before
++void llama_model::load_moe_pack() {
++    const char * path = getenv("LLAMA_MOE_PACK");
++    if (path == nullptr || *path == '\0' || pimpl->stream_srcs.empty()) {
++        return;
++    }
++    if (has_apr()) {
++        LLAMA_LOG_WARN("%s: the experts are read through APR: the MoE pack %s is not used\n", __func__, path);
++        return;
++    }
++    try {
++        auto pack = std::make_unique<llama_file>(path, "rb");
++        auto rd = [&](size_t & pos, void * dst, size_t n) {
++            pack->read_at(pos, dst, n);
++            pos += n;
++        };
++        size_t pos = 0;
++        char magic[8];
++        uint32_t version = 0, n_entries = 0;
++        uint64_t data_start = 0, reserved = 0;
++        rd(pos, magic, 8);
++        rd(pos, &version, 4);
++        rd(pos, &n_entries, 4);
++        rd(pos, &data_start, 8);
++        rd(pos, &reserved, 8);
++        if (memcmp(magic, "MOEPACK1", 8) != 0 || version != 1) {
++            throw std::runtime_error("not a MoE pack (version 1)");
++        }
++
++        std::unordered_map<std::string, const ggml_tensor *> by_name;
++        for (const auto & it : pimpl->stream_srcs) {
++            by_name[ggml_get_name(it.first)] = it.first;
++        }
++
++        const uint16_t file = (uint16_t) pimpl->files.size();
++        std::unordered_map<const ggml_tensor *, llama_model::impl::pack_src> srcs;
++        std::vector<uint8_t> a, b;
++        for (uint32_t i = 0; i < n_entries; ++i) {
++            uint16_t name_len = 0;
++            rd(pos, &name_len, 2);
++            std::string name(name_len, '\0');
++            rd(pos, name.data(), name_len);
++            uint64_t base = 0, stride = 0, sub = 0, expert_size = 0;
++            uint32_t n_expert = 0;
++            rd(pos, &base, 8);
++            rd(pos, &stride, 8);
++            rd(pos, &sub, 8);
++            rd(pos, &expert_size, 8);
++            rd(pos, &n_expert, 4);
++
++            const auto it = by_name.find(name);
++            if (it == by_name.end()) {
++                // not streamed in this run (e.g. kept in memory): its layer reads the model file as before
++                continue;
++            }
++            const ggml_tensor * t = it->second;
++            if ((uint64_t) t->nb[2] != expert_size || (uint64_t) t->ne[2] != n_expert || ggml_nbytes(t) != (size_t) t->nb[2]*t->ne[2] ||
++                    sub + expert_size > stride || base < data_start || base + stride*n_expert > pack->size()) {
++                throw std::runtime_error(format("tensor %s does not match the model", name.c_str()));
++            }
++
++            // the first and the last expert must hold the same bytes as the model file (their first 4 KiB)
++            const auto & ss = pimpl->stream_srcs.at(t);
++            const size_t n = (size_t) std::min<uint64_t>(expert_size, 4096);
++            a.resize(n);
++            b.resize(n);
++            for (uint64_t e : { (uint64_t) 0, (uint64_t) n_expert - 1 }) {
++                pimpl->files[ss.idx]->read_at(ss.offs + e*expert_size, a.data(), n);
++                pack->read_at(base + e*stride + sub, b.data(), n);
++                if (a != b) {
++                    throw std::runtime_error(format("expert %llu of tensor %s differs from the model file", (unsigned long long) e, name.c_str()));
++                }
++            }
++            srcs[t] = { file, base, stride, sub };
++        }
++        if (srcs.empty()) {
++            throw std::runtime_error("the pack has no tensors");
++        }
++        pimpl->files.push_back(std::move(pack));
++        pimpl->pack_srcs = std::move(srcs);
++        LLAMA_LOG_INFO("%s: MoE pack %s: %zu expert tensors read from the pack, one read per missed expert\n",
++            __func__, path, pimpl->pack_srcs.size());
++    } catch (const std::exception & err) {
++        LLAMA_LOG_WARN("%s: the MoE pack %s is not used: %s\n", __func__, path, err.what());
++        pimpl->pack_srcs.clear();
++    }
++}
++
+ bool llama_model::has_apr() const {
+ #if defined(__PROSPERO__)
+     return pimpl->apr && pimpl->apr->active;
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 59a9811..56169bc 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -819,6 +819,9 @@ struct llama_read_req {
+     uint64_t offs; // offset in the file
+     size_t   size;
+     void *   dst;
++    // a scatter read (MoE pack): the size bytes at offs go to these buffers in order instead of dst
++    const struct llama_iov * iov = nullptr;
++    uint32_t n_iov = 0;
+ };
+ 
+ struct llama_model {
+@@ -1053,6 +1056,11 @@ struct llama_model {
+     // where the data of a tensor left on disk is, false if t has its data
+     bool stream_src(const ggml_tensor * t, uint16_t & file, uint64_t & offs) const;
+ 
++    // moe_stream with a MoE pack (env LLAMA_MOE_PACK, see tools/moepack): where expert e of t is in the pack,
++    // at base + e*stride + sub; the stride bytes of an expert hold the same expert of all the expert tensors of its layer
++    // false if there is no pack or t is not in it
++    bool pack_src(const ggml_tensor * t, uint16_t & file, uint64_t & base, uint64_t & stride, uint64_t & sub) const;
++
+     // read n byte ranges of the model files, the only way the data left on disk is read
+     // returns when all ranges are read, throws if one cannot be read in full
+     void read_ranges(const llama_read_req * reqs, size_t n,
+@@ -1075,6 +1083,9 @@ struct llama_model {
+     // true if hardware APR (libSceAmpr) is active for streamed model files
+     bool has_apr() const;
+ 
++    // reads LLAMA_MOE_PACK (moe_stream), see pack_src
++    void load_moe_pack();
++
+     // APR + prefetch profiling counters
+     void apr_stats(uint64_t & pf_hit_ranges, uint64_t & pf_miss_ranges,
+                    uint64_t & pf_hit_bytes,  uint64_t & pf_miss_bytes,
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 1be1008..77b58f6 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -5,6 +5,7 @@
+ #include "llama-impl.h"
+ #include "llama-memory.h"
+ #include "llama-model.h"
++#include "llama-mmap.h"
+ 
+ #include "ggml-cpp.h"
+ 
+@@ -441,6 +442,12 @@ struct llama_moe_cache::impl {
+         uint32_t cpu_acc = 0;               // fraction of a miss carried over to the next plan, in 1/65536
+         std::vector<ggml_tensor *> experts; // host expert tensors, in the order of the banks
+         std::vector<stream_src> srcs;       // moe_stream: where the data of each expert tensor is, empty if the experts are in host memory
++        // moe_stream with a MoE pack: expert e of all the expert tensors at pack_base + e*pack_stride, tensor ip at pack_subs[ip] in it
++        bool pack = false;
++        uint16_t pack_file = 0;
++        uint64_t pack_base = 0;
++        uint64_t pack_stride = 0;
++        std::vector<uint64_t> pack_subs;
+         size_t hits   = 0;
+         size_t misses = 0;
+     };
+@@ -488,6 +495,7 @@ struct llama_moe_cache::impl {
+     float shadow_margin2 = -1e9f; // min (logit - top10_cutoff) to prefetch il+2 expert (env LLAMA_APR_SHADOW_MARGIN2)
+     std::vector<float> shadow_logits_buf;
+     std::vector<llama_read_req> reqs;
++    std::vector<llama_iov> iovs; // moe_stream with a MoE pack: the destinations of the scatter reads in reqs
+     std::vector<llama_read_req> pf_reqs;
+     std::vector<llama_read_req> pf_reqs_2;
+     std::vector<stream_upload>  uploads;
+@@ -776,6 +784,30 @@ struct llama_moe_cache::impl {
+                     }
+                 }
+                 GGML_ASSERT(l.srcs.empty() || l.srcs.size() == l.experts.size());
++                if (!l.srcs.empty() && !model.has_apr()) {
++                    // one read per missed expert if the pack has all the expert tensors of the layer in one block
++                    bool ok = true;
++                    for (size_t ip = 0; ip < l.experts.size() && ok; ++ip) {
++                        uint16_t file = 0;
++                        uint64_t base = 0, stride = 0, sub = 0;
++                        ok = model.pack_src(l.experts[ip], file, base, stride, sub) &&
++                             (ip == 0 || (file == l.pack_file && base == l.pack_base && stride == l.pack_stride));
++                        if (ok) {
++                            l.pack_file   = file;
++                            l.pack_base   = base;
++                            l.pack_stride = stride;
++                            l.pack_subs.push_back(sub);
++                        }
++                    }
++                    uint64_t sum = 0;
++                    for (const ggml_tensor * t : l.experts) {
++                        sum += t->nb[2];
++                    }
++                    l.pack = ok && sum == l.pack_stride;
++                    if (!l.pack) {
++                        l.pack_subs.clear();
++                    }
++                }
+                 for (size_t ip = 0; ip < l.experts.size(); ++ip) {
+                     ggml_tensor * bank   = g.banks[ip];
+                     ggml_tensor * cached = ggml_view_3d(ctx, bank, bank->ne[0], bank->ne[1], g.n_slots + n_zero, bank->nb[1], bank->nb[2], 0);
+@@ -2179,6 +2211,10 @@ struct llama_moe_cache::impl {
+         const group  & g = groups[l.ig];
+         const device & d = devices[g.id];
+ 
++        if (l.pack && (d.direct_vram || l.pack_stride <= d.staging_size)) {
++            return read_fills_pack(backend, l, g, d, il);
++        }
++
+         if (d.direct_vram) {
+             reqs.clear();
+             size_t bytes = 0;
+@@ -2287,6 +2323,87 @@ struct llama_moe_cache::impl {
+         return bytes;
+     }
+ 
++    // read_fills with a MoE pack: one read per run of missed experts that follow each other, scattered to the banks
++    size_t read_fills_pack(ggml_backend_t backend, const layer & l, const group & g, const device & d, int32_t il) {
++        const size_t n_t    = l.experts.size();
++        const size_t stride = (size_t) l.pack_stride;
++
++        uint8_t * staging = d.direct_vram ? nullptr : (uint8_t *) ggml_backend_buffer_get_base(d.staging.get());
++        GGML_ASSERT(d.direct_vram || staging != nullptr);
++
++        size_t used  = 0;
++        size_t bytes = 0;
++
++        auto flush = [&](bool reuse) {
++            if (reqs.empty()) {
++                return;
++            }
++            const int64_t t_start_us = ggml_time_us();
++            try {
++                model.read_ranges(reqs.data(), reqs.size());
++            } catch (const std::exception & err) {
++                GGML_ABORT("failed to read the experts of layer %d from the MoE pack: %s", il, err.what());
++            }
++            const int64_t dt_us = ggml_time_us() - t_start_us;
++            stats_file.t_us   += dt_us;
++            prof.t_read       += dt_us;
++            stats_file.calls  += 1;
++            stats_file.ranges += reqs.size();
++            stats_file.bytes  += used;
++            if (!d.direct_vram) {
++                const int64_t t_up0 = ggml_time_us();
++                for (const stream_upload & u : uploads) {
++                    ggml_backend_tensor_set_async(backend, u.bank, staging + u.src, u.dst, u.size);
++                }
++                if (reuse) {
++                    ggml_backend_synchronize(backend);
++                }
++                prof.t_up += ggml_time_us() - t_up0;
++                uploads.clear();
++            }
++            reqs.clear();
++            iovs.clear();
++            used = 0;
++        };
++
++        reqs.clear();
++        iovs.clear();
++        // the iov of a request must not move: reserve them all
++        iovs.reserve(fills.size()*n_t);
++        for (const auto & f : fills) {
++            if (!d.direct_vram && used + stride > d.staging_size) {
++                flush(true);
++            }
++            const uint64_t offs = l.pack_base + (uint64_t) f.expert*stride;
++            llama_iov * first = iovs.data() + iovs.size();
++            for (size_t ip = 0; ip < n_t; ++ip) {
++                const size_t expert_size = l.experts[ip]->nb[2];
++                if (d.direct_vram) {
++                    iovs.push_back({ g.bank_host_ptrs[ip] + (size_t) f.slot*expert_size, expert_size });
++                } else {
++                    const size_t src = used + (size_t) l.pack_subs[ip];
++                    iovs.push_back({ staging + src, expert_size });
++                    uploads.push_back({ g.banks[ip], src, (size_t) f.slot*expert_size, expert_size });
++                }
++            }
++            // the fills are in expert order: experts that follow each other in the pack are one read
++            if (!reqs.empty() && reqs.back().offs + reqs.back().size == offs && reqs.back().iov + reqs.back().n_iov == first) {
++                reqs.back().size  += stride;
++                reqs.back().n_iov += (uint32_t) n_t;
++            } else {
++                llama_read_req r = { l.pack_file, offs, stride, nullptr };
++                r.iov   = first;
++                r.n_iov = (uint32_t) n_t;
++                reqs.push_back(r);
++            }
++            used  += stride;
++            bytes += stride;
++        }
++        flush(false);
++
++        return bytes;
++    }
++
+     void log_stats() const {
+         auto log = [](const char * name, const stats & st) {
+             const size_t n = st.hits + st.misses;
+diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
+index 09ea3db..3df4483 100644
+--- a/tests/test-llama-archs.cpp
++++ b/tests/test-llama-archs.cpp
+@@ -1638,6 +1638,40 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
+                                 stream_str = "MoE stream: hits = " + std::to_string(st.hits) + ", misses = " + std::to_string(st.misses) +
+                                     ", read from file: " + std::to_string(st.read_calls) + " calls, " + std::to_string(st.read_ranges) + " ranges, " +
+                                     std::to_string(st.read_bytes) + " bytes (uploaded: " + std::to_string(st.uploaded) + " bytes)";
++
++                                // one-read experts: with LLAMA_TEST_MOEPACK set to tools/moepack/moepack.py, pack the saved model,
++                                // read the experts from the pack and expect the same logits with fewer ranges
++                                const char * packer = getenv("LLAMA_TEST_MOEPACK");
++                                if (packer != nullptr && *packer != '\0') {
++                                    const std::string pack_path = path + ".moepack";
++                                    const std::string cmd = std::string("python3 -I '") + packer + "' '" + path + "' '" + pack_path + "' > /dev/null 2>&1";
++                                    if (system(cmd.c_str()) != 0) {
++                                        test_ok = false;
++                                        status_roundtrip = "\033[1;31mFAIL\033[0m (moepack)";
++                                    } else {
++                                        setenv("LLAMA_MOE_PACK", pack_path.c_str(), 1);
++                                        FILE * file_pack = fopen(path.c_str(), "rb");
++                                        GGML_ASSERT(file_pack != nullptr);
++                                        {
++                                            auto mc_pack = get_model_and_ctx(nullptr, file_pack, seed, stdev, dc.devs, dc.split_mode, encode, overrides,
++                                                moe_cache_size, dc.moe_stream);
++                                            const std::vector<float> logits_pack = get_logits(mc_pack.first.get(), mc_pack.second.get(), tokens, encode);
++                                            const llama_moe_cache_stats sp = llama_get_moe_cache_stats(mc_pack.second.get());
++                                            if (logits_pack != logits_moe_cache) {
++                                                test_ok = false;
++                                                status_roundtrip = "\033[1;31mFAIL\033[0m (pack logits)";
++                                            } else if (sp.read_ranges >= st.read_ranges || sp.read_bytes != sp.uploaded) {
++                                                test_ok = false;
++                                                status_roundtrip = "\033[1;31mFAIL\033[0m (pack reads)";
++                                            }
++                                            stream_str += "; MoE pack: " + std::to_string(sp.read_calls) + " calls, " + std::to_string(sp.read_ranges) +
++                                                " ranges, " + std::to_string(sp.read_bytes) + " bytes";
++                                        }
++                                        fclose(file_pack);
++                                        unsetenv("LLAMA_MOE_PACK");
++                                    }
++                                    std::filesystem::remove(pack_path);
++                                }
+                             }
+                         }
+ 
