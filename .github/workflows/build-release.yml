@@ -76,3 +76,41 @@ jobs:
           name: ps5lm-eboot-ppr
           path: build/app-ps5/eboot-ppr.bin
           if-no-files-found: warn
+      # Route 1 (APR) test package: PS5LM + a small public model inside an installable fake .pkg.
+      - name: Route 1 - download the small test model
+        run: |
+          mkdir -p route1/stage
+          curl -fL --retry 3 -o route1/Qwen3-1.7B-Q8_0.gguf \
+            https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q8_0.gguf
+          test "$(stat -c %s route1/Qwen3-1.7B-Q8_0.gguf)" = 1834426016
+          test "$(head -c 4 route1/Qwen3-1.7B-Q8_0.gguf)" = GGUF
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Route 1 - build PS5 UltraPack's command-line tool (pinned)
+        run: |
+          git clone -q https://github.com/knutwurst/ps5-ultrapack route1/ultrapack
+          git -C route1/ultrapack checkout -q 16e1ffb413456d11a98e38b251ca4908146b09bf
+          dotnet publish route1/ultrapack/backend/native/src/ultrapkg-tool/PkgTool.csproj \
+            -c Release -r linux-x64 --self-contained true -o route1/tool
+          route1/tool/ultrapkg-tool version
+      - name: Route 1 - stage and pack (uncompressed, no fake-signing)
+        run: |
+          cp -a build/app-ps5/title/PPSA99575 route1/stage/PPSA99575
+          cp build/app-ps5/eboot-ppr.bin route1/stage/PPSA99575/eboot.bin
+          test "$(head -c 4 route1/stage/PPSA99575/eboot.bin | xxd -p)" = 5414f5ee
+          mkdir route1/stage/PPSA99575/models
+          mv route1/Qwen3-1.7B-Q8_0.gguf route1/stage/PPSA99575/models/
+          mkdir -p route1/out
+          route1/tool/ultrapkg-tool build route1/stage/PPSA99575 route1/out \
+            --content-id UP9000-PPSA99575_00-PS5LMVULKAN00001 --title-id PPSA99575 \
+            --kraken-backend uncompressed --no-fake-sign --temp route1
+          ls -l route1/out
+          route1/tool/ultrapkg-tool validate route1/out/*.pkg
+      - name: Upload route 1 test package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps5lm-route1-test-pkg
+          path: route1/out
+          compression-level: 0
+          if-no-files-found: error
