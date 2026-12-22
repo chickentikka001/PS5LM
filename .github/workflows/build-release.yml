@@ -97,7 +97,7 @@ jobs:
           dotnet publish route1/ultrapack/backend/native/src/ultrapkg-tool/PkgTool.csproj \
             -c Release -r linux-x64 --self-contained true -o route1/tool
           route1/tool/ultrapkg-tool version
-      - name: Route 1 - stage and pack (uncompressed, no fake-signing)
+      - name: Route 1 - stage and pack (built-in Kraken, no fake-signing)
         env:
           DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1'
         run: |
@@ -109,7 +109,7 @@ jobs:
           mkdir -p route1/out
           route1/tool/ultrapkg-tool build route1/stage/PPSA99575 route1/out \
             --content-id UP9000-PPSA99575_00-PS5LMVULKAN00001 --title-id PPSA99575 \
-            --kraken-backend uncompressed --no-fake-sign --temp route1
+            --kraken-backend builtin --no-fake-sign --temp route1
           ls -l route1/out
           route1/tool/ultrapkg-tool validate route1/out/*.pkg
       - name: Upload route 1 test package
