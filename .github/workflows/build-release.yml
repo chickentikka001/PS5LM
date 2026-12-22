@@ -88,13 +88,18 @@ jobs:
         with:
           dotnet-version: '9.0.x'
       - name: Route 1 - build PS5 UltraPack's command-line tool (pinned)
+        env:
+          DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1'
         run: |
+          apt-get install -y --no-install-recommends tzdata libicu-dev
           git clone -q https://github.com/knutwurst/ps5-ultrapack route1/ultrapack
           git -C route1/ultrapack checkout -q 16e1ffb413456d11a98e38b251ca4908146b09bf
           dotnet publish route1/ultrapack/backend/native/src/ultrapkg-tool/PkgTool.csproj \
             -c Release -r linux-x64 --self-contained true -o route1/tool
           route1/tool/ultrapkg-tool version
       - name: Route 1 - stage and pack (uncompressed, no fake-signing)
+        env:
+          DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1'
         run: |
           cp -a build/app-ps5/title/PPSA99575 route1/stage/PPSA99575
           cp build/app-ps5/eboot-ppr.bin route1/stage/PPSA99575/eboot.bin
