@@ -5,10 +5,10 @@
 // and RADV turns it into Vulkan device memory, so the whole model sits on the
 // GPU. llama-server runs on its own thread on port 8081 (chat page and OpenAI
 // API); the main thread draws the dashboard, reads the controller and plays
-// the interface sounds. Models come from /data/PS5LM/models and USB drives; the
+// the interface sounds. Models come from /data/PS5LM-Glimmer/models and USB drives; the
 // planner (model_plan.cpp) picks each one's context and cache for the memory
-// free. /data/PS5LM/app-args.txt, one argument per line, overrides all of it.
-// The app logs to /data/PS5LM/app.log and llama.log. When the HEN keeps /data
+// free. /data/PS5LM-Glimmer/app-args.txt, one argument per line, overrides all of it.
+// The app logs to /data/PS5LM-Glimmer/app.log and llama.log. When the HEN keeps /data
 // closed, all of it lives in the app's own storage, /download0/PS5LM, instead.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -116,7 +116,7 @@ namespace {
 
 using namespace ps5lm;
 
-// The app's files, in /data/PS5LM with full storage, else in the app's own
+// The app's files, in /data/PS5LM-Glimmer with full storage, else in the app's own
 // storage (storage.hpp). Set once at start, before any thread starts.
 struct Files {
     std::string log, args, choice, env, text_only, quit, settings, scratch, llama_log, models;
@@ -128,7 +128,7 @@ struct Files {
           llama_log(root + "/llama.log"), models(root + "/models") {}
 };
 Files g_files(kFullRoot);
-constexpr const char * kFleetWorker    = "/data/PS5LM/fleet-worker.txt";  // fleet needs full storage
+constexpr const char * kFleetWorker    = "/data/PS5LM-Glimmer/fleet-worker.txt";  // fleet needs full storage
 std::string prompt_cache_dir() { return ps5lm::data_path("cache/prompts"); }
 
 void clear_prompt_cache_dir() {
@@ -155,7 +155,7 @@ constexpr int          kPort        = 8081;
 // Both homes' models are listed: a model saved to the app's storage still
 // loads once full storage opens.
 std::vector<std::string> model_dirs() {
-    return { "/data/PS5LM/models", sandbox_path("/download0/PS5LM/models"), "/mnt/ext0/PS5LM/models",
+    return { "/data/PS5LM-Glimmer/models", sandbox_path("/download0/PS5LM/models"), "/mnt/ext0/PS5LM/models",
              "/mnt/usb0/PS5LM/models", "/mnt/usb1/PS5LM/models", "/mnt/usb0", "/mnt/usb1" };
 }
 
@@ -197,20 +197,20 @@ void notify(const char * text) {
 // starts a new one, sandboxed again (#16, #23; from @abhi245y's PS5LM Plus).
 // Open means the models folder lists and a file can be written there.
 bool data_open() {
-    mkdir("/data/PS5LM", 0777);
-    mkdir("/data/PS5LM/models", 0777);
-    DIR * d = opendir("/data/PS5LM/models");
+    mkdir("/data/PS5LM-Glimmer", 0777);
+    mkdir("/data/PS5LM-Glimmer/models", 0777);
+    DIR * d = opendir("/data/PS5LM-Glimmer/models");
     if (!d) {
         return false;
     }
     closedir(d);
-    const int fd = open("/data/PS5LM/.probe", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    const int fd = open("/data/PS5LM-Glimmer/.probe", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) {
         return false;
     }
     const bool ok = write(fd, "1", 1) == 1;
     close(fd);
-    unlink("/data/PS5LM/.probe");
+    unlink("/data/PS5LM-Glimmer/.probe");
     return ok;
 }
 
@@ -937,7 +937,7 @@ int main(int, char **) {
     // the notification is for a screen that does not come up.
     if (!full && storage_choice().empty()) {
         notify("PS5LM: full storage (/data) is closed to the app, so it keeps its files in its own storage. "
-               "On OnionHEN, add PPSA99575 to app_jailbreak.exact_title_ids in /data/OnionHEN/config.ini.");
+               "On OnionHEN, add PPSA99576 to app_jailbreak.exact_title_ids in /data/OnionHEN/config.ini.");
     }
     // One device-local heap over the whole pool (RADV splits an APU's 2/3 to
     // 1/3), and a HOME for llama.cpp, which throws without one.
@@ -1046,7 +1046,7 @@ int main(int, char **) {
     if (fleet.state != FleetWorkerConfig::disabled) {
         // The weight cache, if env.txt asks for one: what cut-off writes left is
         // removed and the rest kept to its size before the worker starts.
-        const RpcCache cache = rpc_cache_config(getenv("PS5LM_RPC_CACHE_GB"), "/data/PS5LM/rpc-cache");
+        const RpcCache cache = rpc_cache_config(getenv("PS5LM_RPC_CACHE_GB"), "/data/PS5LM-Glimmer/rpc-cache");
         const auto log_cache = [&](const RpcCacheUse & use, const char * when) {
             ps5lm::log_line("fleet: weight cache %s: %.2f of %.0f GiB in %s, %llu files%s", when, use.bytes / 1073741824.0,
                             cache.limit / 1073741824.0, cache.dir.c_str(), (unsigned long long) use.files,
@@ -1064,7 +1064,7 @@ int main(int, char **) {
         }
         // Parked state: on unless env.txt says PS5LM_PARK_GB=0. The RPC server
         // keeps the folder to its size itself (it knows which key is in use).
-        const RpcPark park = rpc_park_config(getenv("PS5LM_PARK_GB"), "/data/PS5LM/park");
+        const RpcPark park = rpc_park_config(getenv("PS5LM_PARK_GB"), "/data/PS5LM-Glimmer/park");
         if (!park.error.empty()) {
             ps5lm::log_line("fleet: %s\n", park.error.c_str());
         } else if (park.dir.empty()) {
@@ -1121,8 +1121,8 @@ int main(int, char **) {
                 quiet.clear();
                 dash.update(hui::InputFrame{}, 1.0f / 60.0f, quiet);
                 render();
-                if (n % 60 == 45 && !take_request_file("/data/PS5LM/screenshot").empty()) {
-                    save_screen("/data/PS5LM/screen.bmp", display.width(), display.height());
+                if (n % 60 == 45 && !take_request_file("/data/PS5LM-Glimmer/screenshot").empty()) {
+                    save_screen("/data/PS5LM-Glimmer/screen.bmp", display.width(), display.height());
                 }
                 display.swap();
             } else {
@@ -1133,7 +1133,7 @@ int main(int, char **) {
                 ps5lm::heap_trim();
                 ps5lm::heap_figures();  // the dashboard's heap figure (stats.cpp)
             }
-            if (n == 120 || (n % 60 == 30 && !take_request_file("/data/PS5LM/memory").empty())) {
+            if (n == 120 || (n % 60 == 30 && !take_request_file("/data/PS5LM-Glimmer/memory").empty())) {
                 // What the worker holds: once it has started, and when asked
                 // (fleet's memory request, with a model loaded by the host).
                 // The pool figures only; asking ggml here could race the worker.
@@ -1142,7 +1142,7 @@ int main(int, char **) {
             // The write path parked state takes, measured beside a running worker
             // (scripts/ps5lm-app.sh bench-park [GiB]).
             if (n % 60 == 40) {
-                if (std::string g = take_request_file("/data/PS5LM/bench-park"); !g.empty()) {
+                if (std::string g = take_request_file("/data/PS5LM-Glimmer/bench-park"); !g.empty()) {
                     std::thread(probe_park, g).detach();
                 }
             }
@@ -1161,7 +1161,7 @@ int main(int, char **) {
                 // config and restart as the normal app, the way a model change
                 // restarts it (LoadExec on our own eboot.bin), so no one has to
                 // open PS5LM on the console again.
-                if (!take_request_file("/data/PS5LM/leave-worker").empty()) {
+                if (!take_request_file("/data/PS5LM-Glimmer/leave-worker").empty()) {
                     unlink(kFleetWorker);
                     ps5lm::log_line("fleet: leaving worker mode, restarting as the app\n");
                     std::fflush(nullptr);
@@ -1171,7 +1171,7 @@ int main(int, char **) {
                 // `unload`, as it restarts the app: here it restarts the worker,
                 // which reads env.txt again (its screen and cache settings) and
                 // gives back everything a host left allocated.
-                if (!take_request_file("/data/PS5LM/unload").empty()) {
+                if (!take_request_file("/data/PS5LM-Glimmer/unload").empty()) {
                     ps5lm::log_line("fleet: restarting the worker\n");
                     std::fflush(nullptr);
                     log_sink_flush(1000);

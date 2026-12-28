@@ -23,7 +23,7 @@ int main() {
     // 2. Roundtrip including asymmetric q8_0/q4_0 KV setting.
     ps5lm::Settings custom;
     custom.auto_load         = true;
-    custom.default_model     = "/data/PS5LM/models/Qwen3.5-9B.gguf";
+    custom.default_model     = "/data/PS5LM-Glimmer/models/Qwen3.5-9B.gguf";
     custom.ctx_cap           = 24576;
     custom.kv_type           = "q8_0/q4_0";
     custom.disk_cache        = "auto";

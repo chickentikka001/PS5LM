@@ -56,7 +56,7 @@ struct MarketJob {
 
 enum class DownloadState : uint8_t { queued, running, retrying, paused, failed, done };
 
-// A queued file. The queue is kept in /data/PS5LM/downloads.json, and the
+// A queued file. The queue is kept in /data/PS5LM-Glimmer/downloads.json, and the
 // partial file (name.gguf.part) stays on disk, so a download carries on
 // after a dropped connection, a pause or the app restarting.
 struct Download : MarketJob {
@@ -88,7 +88,7 @@ class Market {
 
     // budget_gib: GPU memory free before any model, for the fit column.
     void start(double budget_gib, const Settings & settings = Settings{},
-               const std::string & cache_dir = "/data/PS5LM/cache/prompts");
+               const std::string & cache_dir = "/data/PS5LM-Glimmer/cache/prompts");
     void replan(const Settings & settings);  // re-plan cached MarketFile headers without refetch
     static std::vector<MarketFile> parse_tree(const std::string & json_body);
     static std::vector<MarketJob>  jobs_for(const std::string & repo, const MarketFile & file, const std::string & dir);
@@ -121,7 +121,7 @@ class Market {
     MarketView view_;
     double      budget_gib_ = 0;
     Settings    settings_;
-    std::string cache_dir_ = "/data/PS5LM/cache/prompts";
+    std::string cache_dir_ = "/data/PS5LM-Glimmer/cache/prompts";
     std::atomic<bool> browsing_{ false };
     struct PlanJob { std::string repo, file; uint64_t bytes = 0; uint64_t total_bytes = 0; };
     std::vector<PlanJob> plans_;           // fit checks asked for, newest last

@@ -1,5 +1,5 @@
 // Where PS5LM keeps its files. With full storage the HEN opened /data to the
-// app and everything lives in /data/PS5LM, as it always has. Without it the app
+// app and everything lives in /data/PS5LM-Glimmer, as it always has. Without it the app
 // uses its own storage, /download0/PS5LM: the system gives every title a
 // /download0 sized by downloadDataSize in sce_sys/param.json (16 GiB for this
 // app), and the app keeps its settings, logs and models there instead.
@@ -17,7 +17,7 @@
 
 namespace ps5lm {
 
-constexpr const char * kFullRoot = "/data/PS5LM";
+constexpr const char * kFullRoot = "/data/PS5LM-Glimmer";
 constexpr const char * kAppRoot  = "/download0/PS5LM";
 
 // The title's own folders as this process sees them. In the sandbox they are

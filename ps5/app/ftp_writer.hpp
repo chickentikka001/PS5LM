@@ -106,7 +106,7 @@ constexpr int kFtpsrvPort      = 2121;  // the user's ftpsrv
 constexpr int kOwnFtpsrvPort   = 2123;  // PS5LM's copy (patches/ftpsrv)
 constexpr int kElfLoaderPort   = 9021;
 constexpr const char * kOwnFtpsrvElf = "/app0/payloads/ps5lm-ftpsrv.elf";
-constexpr const char * kFtpCheckFile = "/data/PS5LM/.ps5lm-ftp-check";
+constexpr const char * kFtpCheckFile = "/data/PS5LM-Glimmer/.ps5lm-ftp-check";
 
 // Connects ftp (not connected yet) to 2121, else 2123 (or, when prefer_own is
 // true, to PS5LM's own coalesced copy on 2123 first, falling back to 2121 only

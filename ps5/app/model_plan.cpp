@@ -1500,7 +1500,8 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
 }
 
 bool causal_projector(const std::string & projector_type) {
-    return lower(projector_type).rfind("qwen", 0) == 0;
+    const std::string t = lower(projector_type);
+    return t.rfind("qwen", 0) == 0 || t.rfind("muse-glimmer", 0) == 0;
 }
 
 std::vector<std::string> find_models(const std::vector<std::string> & dirs) {
