@@ -510,19 +510,19 @@ int main() {
     {
         const int before = g_connect_calls.load();
         assert(ps5lm_prompt_cache_write_ex(0, 0, "/download0/PS5LM/cache/prompts/s.seq", nullptr, 0) == -1);
-        assert(ps5lm_prompt_cache_write_ex(1, 0, "/mnt/sandbox/PPSA99575_000/download0/s.chk", nullptr, 0) == -1);
+        assert(ps5lm_prompt_cache_write_ex(1, 0, "/mnt/sandbox/PPSA99577_000/download0/s.chk", nullptr, 0) == -1);
         assert(g_connect_calls.load() == before);
     }
 
     // 7b. Aborting an in-flight channel with op=3 must allow immediate subsequent op=0..2 transfer.
     {
-        assert(ps5lm_prompt_cache_write_ex(0, 0, "/data/PS5LM/cache/prompts/abort_reuse.seq.part", nullptr, 0) == 1);
-        assert(ps5lm_prompt_cache_write_ex(0, 1, "/data/PS5LM/cache/prompts/abort_reuse.seq.part", "partial", 7) == 1);
-        assert(ps5lm_prompt_cache_write_ex(0, 3, "/data/PS5LM/cache/prompts/abort_reuse.seq.part", nullptr, 0) == 1);
-        assert(ps5lm_prompt_cache_write_ex(0, 0, "/data/PS5LM/cache/prompts/after_abort.seq.part", nullptr, 0) == 1);
-        assert(ps5lm_prompt_cache_write_ex(0, 1, "/data/PS5LM/cache/prompts/after_abort.seq.part", "fresh-ok", 8) == 1);
-        assert(ps5lm_prompt_cache_write_ex(0, 2, "/data/PS5LM/cache/prompts/after_abort.seq.part", nullptr, 0) == 1);
-        assert(server.file_bytes("/data/PS5LM/cache/prompts/after_abort.seq.part") == "fresh-ok");
+        assert(ps5lm_prompt_cache_write_ex(0, 0, "/data/PS5LM-Q4/cache/prompts/abort_reuse.seq.part", nullptr, 0) == 1);
+        assert(ps5lm_prompt_cache_write_ex(0, 1, "/data/PS5LM-Q4/cache/prompts/abort_reuse.seq.part", "partial", 7) == 1);
+        assert(ps5lm_prompt_cache_write_ex(0, 3, "/data/PS5LM-Q4/cache/prompts/abort_reuse.seq.part", nullptr, 0) == 1);
+        assert(ps5lm_prompt_cache_write_ex(0, 0, "/data/PS5LM-Q4/cache/prompts/after_abort.seq.part", nullptr, 0) == 1);
+        assert(ps5lm_prompt_cache_write_ex(0, 1, "/data/PS5LM-Q4/cache/prompts/after_abort.seq.part", "fresh-ok", 8) == 1);
+        assert(ps5lm_prompt_cache_write_ex(0, 2, "/data/PS5LM-Q4/cache/prompts/after_abort.seq.part", nullptr, 0) == 1);
+        assert(server.file_bytes("/data/PS5LM-Q4/cache/prompts/after_abort.seq.part") == "fresh-ok");
     }
 
     // 8. prompt_cache_writer passes prefer_own=true and falls back cleanly when server returns 502 to SITE PS5W.

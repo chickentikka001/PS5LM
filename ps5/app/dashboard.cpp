@@ -107,7 +107,7 @@ constexpr SettingCategory kCategories[] = {
         { Setting::disk_cache_mib, "Disk cache limit", "SSD space reserved for saved prompt cache files (2 GB - 32 GB)" } },
       4 },
     { "Chat",
-      { { Setting::tools, "File tools", "The browser chat may read and write files in /data/PS5LM/scratch" },
+      { { Setting::tools, "File tools", "The browser chat may read and write files in /data/PS5LM-Q4/scratch" },
         { Setting::scratch_limit, "Warn above", "A notification when that folder grows past this" },
         { Setting::clear_scratch, "Clear the scratch folder", "Deletes everything the chat's tools wrote" } },
       3 },
@@ -1780,7 +1780,7 @@ void Dashboard::draw_local(gfx::DrawList & l, const Rect & a) const {
     const int rows = (int) live_.models.size();
     if (rows == 0) {
         put(l, f.regular, "No models yet", a.x + 28, a.y + 46, 30, kInk);
-        put(l, f.regular, "Get one from Suggested, or copy a .gguf to /data/PS5LM/models.", a.x + 28, a.y + 90, 22, kInk2);
+        put(l, f.regular, "Get one from Suggested, or copy a .gguf to /data/PS5LM-Q4/models.", a.x + 28, a.y + 90, 22, kInk2);
         return;
     }
     const int first = first_visible(local_cursor_, rows);
@@ -2131,7 +2131,7 @@ void Dashboard::draw_settings(gfx::DrawList & l) const {
         if (is_toggle(r.id)) {
             toggle_switch(l, kRight - 28, cy, toggle_value(settings_, r.id));
         } else if (r.id == Setting::storage) {
-            put(l, f.regular, full_storage_ ? "Full storage, /data/PS5LM" : app_storage_text(live_.drives, app_storage_gib_),
+            put(l, f.regular, full_storage_ ? "Full storage, /data/PS5LM-Q4" : app_storage_text(live_.drives, app_storage_gib_),
                  kRight - 28, y + 50, 24, in_rows_ && i == setting_row_ ? kInk : kInk2, gfx::Align::right);
         } else if (!is_action(r.id)) {
             const bool focus = in_rows_ && i == setting_row_;
@@ -2309,10 +2309,10 @@ void Dashboard::draw_storage_dialog(gfx::DrawList & l) const {
               { ui::Button::cross, "Use the app's storage" } };
     } else {
         put(l, f.semibold, "Open full storage to PS5LM", r.x + 56, r.y + 86, 34, kInk);
-        para("OnionHEN: over FTP, add PPSA99575 to exact_title_ids in the [app_jailbreak] section of "
+        para("OnionHEN: over FTP, add PPSA99577 to exact_title_ids in the [app_jailbreak] section of "
              "/data/OnionHEN/config.ini.", kInk2);
         para("etaHEN opens /data to homebrew before it starts; if it did not, load etaHEN again, up to date.", kInk2);
-        para("Other HENs: allow PPSA99575 in their app jailbreak list.", kInk2);
+        para("Other HENs: allow PPSA99577 in their app jailbreak list.", kInk2);
         para("Then start PS5LM again: it asks the HEN for /data at every start.", kInk3);
         h = { { ui::Button::circle, "Back" }, { ui::Button::cross, "Start again" } };
     }

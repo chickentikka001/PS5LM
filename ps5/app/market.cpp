@@ -168,7 +168,7 @@ void Market::start(double budget_gib, const Settings & settings, const std::stri
     std::lock_guard<std::mutex> lock(mutex_);
     budget_gib_ = budget_gib;
     settings_   = settings;
-    cache_dir_  = cache_dir.empty() ? std::string("/data/PS5LM/cache/prompts") : cache_dir;
+    cache_dir_  = cache_dir.empty() ? std::string("/data/PS5LM-Q4/cache/prompts") : cache_dir;
 }
 
 void Market::replan(const Settings & settings) {

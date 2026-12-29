@@ -198,7 +198,7 @@ std::string run_fleet_worker(const FleetWorkerConfig & config, const RpcCache & 
         // in a fixed folder (no HOME), and kept to its size by prune_rpc_cache.
         ggml_backend_rpc_start_server(config.endpoint.c_str(), cache.dir.empty() ? nullptr : cache.dir.c_str(),
                                       6, 1, &device);
-        return "RPC stopped or failed to bind; inspect /data/PS5LM/app.log and restart the title";
+        return "RPC stopped or failed to bind; inspect /data/PS5LM-Q4/app.log and restart the title";
     } catch (const std::exception & ex) {
         return std::string("RPC worker failed: ") + ex.what();
     } catch (...) {

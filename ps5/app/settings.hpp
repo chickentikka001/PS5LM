@@ -1,5 +1,5 @@
 // What the user can change on the Settings page, kept in
-// /data/PS5LM/settings.json. Unknown or missing keys keep their defaults, so
+// /data/PS5LM-Q4/settings.json. Unknown or missing keys keep their defaults, so
 // an old file still loads after a new setting is added.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -21,7 +21,7 @@ struct Settings {
     bool        tools     = true;   // file tools in the browser chat, inside the scratch folder
     bool        introspect = false;  // POST /v1/introspect: raw logits and activations (off by default)
     uint32_t    scratch_limit_gib = 2;  // warn when the scratch folder grows past this
-    std::string download_dir = "/data/PS5LM/models";  // where the market saves models
+    std::string download_dir = "/data/PS5LM-Q4/models";  // where the market saves models
     bool        report_kernel_log = false;  // the debug report includes the kernel log
     bool        report_explained  = false;  // what a debug report holds was shown before the first
 

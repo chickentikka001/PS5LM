@@ -589,7 +589,7 @@ void test_line_break_refusal() {
         assert(refused(w.size(path, size, error), error));
     }
     std::string error;
-    assert(!refused(w.size("/data/PS5LM/models/x.gguf.part", size, error), error));
+    assert(!refused(w.size("/data/PS5LM-Q4/models/x.gguf.part", size, error), error));
 }
 
 void test_prefer_own_picks_2123_over_2121() {

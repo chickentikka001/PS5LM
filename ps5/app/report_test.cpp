@@ -36,7 +36,7 @@ int main() {
     expect("22:56:01 ps5lm-app: arg --api-key\n22:56:01 ps5lm-app: arg hunter2\n22:56:01 ps5lm-app: arg --port",
            "22:56:01 ps5lm-app: arg --api-key\n22:56:01 ps5lm-app: arg [removed]\n22:56:01 ps5lm-app: arg --port");
     expect("--hf-token\nhf_abcdefghijklmnopqrstuvwxyz0123456789\n-m\nx.gguf", "--hf-token\n[removed]\n-m\nx.gguf");
-    expect("--api-key-file /data/PS5LM/key.txt", "--api-key-file [removed]");
+    expect("--api-key-file /data/PS5LM-Q4/key.txt", "--api-key-file [removed]");
 
     // Headers and key-value pairs.
     expect("Authorization: Bearer abc.def.ghi", "Authorization: [removed]");
@@ -73,9 +73,9 @@ int main() {
     in.created = "2026-10-23 14:32";
     in.version = "0.9.2";
     in.firmware = "13.60 (0x13600000)";
-    in.storage = "/data/PS5LM, full storage";
-    in.drives = { "Internal storage: 120.4 of 825.0 GiB free, models in /data/PS5LM/models" };
-    in.args = { "-m", "/data/PS5LM/models/x.gguf", "--api-key", "topsecret" };
+    in.storage = "/data/PS5LM-Q4, full storage";
+    in.drives = { "Internal storage: 120.4 of 825.0 GiB free, models in /data/PS5LM-Q4/models" };
+    in.args = { "-m", "/data/PS5LM-Q4/models/x.gguf", "--api-key", "topsecret" };
     in.ports = ps5lm::report_ports();
     in.open_ports = { 9021, 8081 };
     in.settings_json = "{\"ctx_cap\": 65536}";
