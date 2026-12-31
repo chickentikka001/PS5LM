@@ -1,0 +1,27 @@
+== UD-IQ1_S files: 5 architecture: deepseek41
+  experts                      115.23 GB
+  big table (token/Engram)     111.40 GB
+  always loaded                  6.35 GB
+  tensors with unknown type: 0
+  always-loaded by type: BF16 0.12 GB, F32 0.47 GB, Q5_K 1.13 GB, Q6_K 4.13 GB, Q8_0 0.49 GB
+  largest always-loaded tensors: output.weight Q6_K 543 MB, blk.9.attn_q_b.weight Q6_K 34 MB, blk.9.attn_output_b.weight Q6_K 34 MB, blk.8.attn_q_b.weight Q6_K 34 MB, blk.8.attn_output_b.weight Q6_K 34 MB, blk.7.attn_q_b.weight Q6_K 34 MB, blk.7.attn_output_b.weight Q6_K 34 MB, blk.6.attn_q_b.weight Q6_K 34 MB
+  keys not found in PS5LM's llama.cpp text: ['deepseek41.dspark.block_size', 'deepseek41.dspark.expert_count', 'deepseek41.dspark.expert_used_count', 'deepseek41.dspark.markov_rank', 'deepseek41.dspark.noise_token_id', 'deepseek41.dspark.target_layers', 'deepseek41.engram.compressed_vocab_size', 'deepseek41.engram.vocab_size']
+  tensor names not found: none
+== UD-IQ1_M files: 5 architecture: deepseek41
+  experts                      132.21 GB
+  big table (token/Engram)     111.56 GB
+  always loaded                  6.63 GB
+  tensors with unknown type: 0
+  always-loaded by type: BF16 0.12 GB, F32 0.47 GB, Q5_K 0.32 GB, Q6_K 4.70 GB, Q8_0 1.02 GB
+  largest always-loaded tensors: output.weight Q6_K 543 MB, blk.9.attn_q_b.weight Q6_K 34 MB, blk.9.attn_output_b.weight Q6_K 34 MB, blk.8.attn_q_b.weight Q6_K 34 MB, blk.8.attn_output_b.weight Q6_K 34 MB, blk.7.attn_q_b.weight Q6_K 34 MB, blk.7.attn_output_b.weight Q6_K 34 MB, blk.6.attn_q_b.weight Q6_K 34 MB
+  keys not found in PS5LM's llama.cpp text: ['deepseek41.dspark.block_size', 'deepseek41.dspark.expert_count', 'deepseek41.dspark.expert_used_count', 'deepseek41.dspark.markov_rank', 'deepseek41.dspark.noise_token_id', 'deepseek41.dspark.target_layers', 'deepseek41.engram.compressed_vocab_size', 'deepseek41.engram.vocab_size']
+  tensor names not found: none
+== UD-IQ2_XXS files: 6 architecture: deepseek41
+  experts                      156.88 GB
+  big table (token/Engram)     136.13 GB
+  always loaded                  7.45 GB
+  tensors with unknown type: 0
+  always-loaded by type: BF16 0.12 GB, F32 0.47 GB, Q5_K 0.32 GB, Q6_K 1.89 GB, Q8_0 4.65 GB
+  largest always-loaded tensors: output.weight Q6_K 543 MB, blk.9.attn_q_b.weight Q8_0 45 MB, blk.9.attn_output_b.weight Q8_0 45 MB, blk.8.attn_q_b.weight Q8_0 45 MB, blk.8.attn_output_b.weight Q8_0 45 MB, blk.7.attn_q_b.weight Q8_0 45 MB, blk.7.attn_output_b.weight Q8_0 45 MB, blk.6.attn_q_b.weight Q8_0 45 MB
+  keys not found in PS5LM's llama.cpp text: ['deepseek41.dspark.block_size', 'deepseek41.dspark.expert_count', 'deepseek41.dspark.expert_used_count', 'deepseek41.dspark.markov_rank', 'deepseek41.dspark.noise_token_id', 'deepseek41.dspark.target_layers', 'deepseek41.engram.compressed_vocab_size', 'deepseek41.engram.vocab_size']
+  tensor names not found: none
