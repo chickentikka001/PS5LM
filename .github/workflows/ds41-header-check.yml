@@ -1,0 +1,25 @@
+name: ds41-header-check
+on:
+  push:
+    branches: [ds41-header-check]
+    paths: ['tools/ds41_header_check.py', '.github/workflows/ds41-header-check.yml']
+permissions:
+  contents: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: PS5LM llama.cpp source (pinned d2bceda) and PS5LM patches, read only
+        run: |
+          mkdir -p fork/llama && cd fork/llama && git init -q
+          git fetch -q --depth 1 https://github.com/ggml-org/llama.cpp d2bceda3de6d61429b885f4f012bc983c6dcfd50 && git checkout -q FETCH_HEAD
+          cd .. && git init -q p && cd p && git fetch -q --depth 1 https://github.com/chickentikka001/ps5lm main && git checkout -q FETCH_HEAD -- patches && mv patches ../patches
+      - run: pip install -q gguf
+      - name: Read headers only (a few MB per file)
+        run: python3 tools/ds41_header_check.py fork/llama
+      - name: Save the summary on this branch
+        run: |
+          git config user.name "ds41-header-check"; git config user.email "actions@users.noreply.github.com"
+          git add results/summary.txt && git commit -q -m "Header check results" && git push -q origin HEAD:ds41-header-check
