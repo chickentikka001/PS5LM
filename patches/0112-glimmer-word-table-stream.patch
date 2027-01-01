@@ -1,0 +1,73 @@
+diff --git a/src/models/dflash.cpp b/src/models/dflash.cpp
+index 98a8d1d..0ab0b1d 100644
+--- a/src/models/dflash.cpp
++++ b/src/models/dflash.cpp
+@@ -362,6 +362,7 @@ ggml_tensor * llama_model_dflash::graph_base::build_inp_tokens() {
+ 
+     auto inp = std::make_unique<llm_graph_input_embd>(n_embd);
+     inp->tokens = inp_tokens;
++    inp_embd_tokens = inp.get();
+     res->add_input(std::move(inp));
+ 
+     return inp_tokens;
+@@ -370,7 +371,24 @@ ggml_tensor * llama_model_dflash::graph_base::build_inp_tokens() {
+ ggml_tensor * llama_model_dflash::graph_base::build_layers(ggml_tensor * inp_tokens) {
+     const float kq_scale = hparams.f_attention_scale != 0.0f ? hparams.f_attention_scale : 1.0f/sqrtf(float(n_embd_head));
+ 
+-    ggml_tensor * inpL = ggml_get_rows(ctx0, get_tok_embd(*this, model), inp_tokens);
++    ggml_tensor * table = get_tok_embd(*this, model);
++    const llama_model & table_owner = model.tok_embd ? static_cast<const llama_model &>(model) : *llama_get_model(cparams.ctx_other);
++    uint16_t table_file = 0;
++    uint64_t table_offs = 0;
++    ggml_tensor * inpL = nullptr;
++    if (table_owner.stream_src(table, table_file, table_offs)) {
++        // the target's word table stays in the file: read this batch's rows into an input of this graph
++        GGML_ASSERT(inp_embd_tokens != nullptr);
++        inp_embd_tokens->model          = &table_owner;
++        inp_embd_tokens->tok_embd_src   = table;
++        inp_embd_tokens->table_rows     = ggml_new_tensor_2d(ctx0, table->type, table->ne[0], n_tokens);
++        ggml_set_input(inp_embd_tokens->table_rows);
++        inp_embd_tokens->table_rows_idx = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
++        ggml_set_input(inp_embd_tokens->table_rows_idx);
++        inpL = ggml_get_rows(ctx0, inp_embd_tokens->table_rows, inp_embd_tokens->table_rows_idx);
++    } else {
++        inpL = ggml_get_rows(ctx0, table, inp_tokens);
++    }
+     if (hparams.f_embedding_scale != 0.0f) {
+         inpL = ggml_scale(ctx0, inpL, hparams.f_embedding_scale);
+     }
+diff --git a/src/models/models.h b/src/models/models.h
+index 238a150..82d4f4a 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -1631,6 +1631,7 @@ struct llama_model_dflash : public llama_model_base {
+ 
+     // inputs and stages shared by the decoder graphs of the heads
+     struct graph_base : public llm_graph_context {
++        llm_graph_input_embd * inp_embd_tokens = nullptr; // PS5LM: reads word-table rows when the table stays in the file
+         int64_t n_embd_head;
+         bool    use_iswa;
+         int     sections[4];
+diff --git a/src/models/muse-glimmer.cpp b/src/models/muse-glimmer.cpp
+index e3f478f..671bc98 100644
+--- a/src/models/muse-glimmer.cpp
++++ b/src/models/muse-glimmer.cpp
+@@ -19,10 +19,16 @@ void llama_model_muse_glimmer::load_arch_hparams(llama_model_loader & ml) {
+     }
+ }
+ 
+-void llama_model_muse_glimmer::load_arch_tensors(llama_model_loader &) {
++void llama_model_muse_glimmer::load_arch_tensors(llama_model_loader & ml) {
+     LLAMA_LOAD_LOCALS;
+ 
+-    tok_embd    = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD,  "weight"), {n_embd, n_vocab}, 0);
++    // PS5LM: with LLAMA_STREAM_TOK_EMBD=1 (and LLAMA_STREAM_ROWS=1) the word table stays in the file and each batch reads its rows
++    const bool stream_tok_embd = [&]() {
++        const char * e = getenv("LLAMA_STREAM_TOK_EMBD");
++        return e != nullptr && atoi(e) != 0 && ml.get_weight(tn(LLM_TENSOR_OUTPUT, "weight").str().c_str()) != nullptr;
++    }();
++    tok_embd    = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD,  "weight"), {n_embd, n_vocab},
++                                stream_tok_embd ? (TENSOR_READ_LAZY | TENSOR_READ_STREAM) : 0);
+     output_norm = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd}, 0);
+     output      = create_tensor(tn(LLM_TENSOR_OUTPUT,      "weight"), {n_embd, n_vocab}, 0);
+ 
