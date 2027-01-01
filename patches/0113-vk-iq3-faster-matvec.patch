@@ -4,10 +4,10 @@ and a self-check against today's shader that turns the feature off on any mismat
 
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h b/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h
 new file mode 100644
-index 0000000..f5882f8
+index 0000000..71d5914
 --- /dev/null
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h
-@@ -0,0 +1,688 @@
+@@ -0,0 +1,718 @@
 +// PS5LM: faster IQ3_XXS matrix x vector, switchable while running. Included once by ggml-vulkan.cpp.
 +//
 +// Off unless GGML_VK_IQ3_MODE (start mode) or GGML_VK_IQ3_MODE_FILE (a file holding one digit,
@@ -61,7 +61,9 @@ index 0000000..f5882f8
 +    Host x, ref, out;
 +    vk::CommandPool cmd_pool;
 +    uint64_t conversions = 0;
-+    int streak = 0;                                  // graphs in a row that could use the packed layout
++    struct Streak { int run = 0, need = 2; };
++    std::map<std::pair<vk_buffer_struct *, vk::DeviceSize>, Streak> streaks;   // graphs in a row that allow packing
++    std::set<std::string> blocked;                   // matrices already reported as not repackable
 +    std::set<const vk_buffer_struct *> no_pack;      // a weight pointer was handed to the CPU
 +};
 +
@@ -105,7 +107,9 @@ index 0000000..f5882f8
 +            break;
 +        }
 +    }
-+    GGML_ASSERT(h.mem);
++    if (!h.mem) {
++        throw std::runtime_error("no memory the CPU can read");
++    }
 +    device->device.bindBufferMemory(h.buf, h.mem, 0);
 +    h.ptr = device->device.mapMemory(h.mem, 0, VK_WHOLE_SIZE);
 +    return h;
@@ -149,11 +153,14 @@ index 0000000..f5882f8
 +        cmd.dispatch(j.groups, 1, 1);
 +    }
 +    barrier();
++    const vk::MemoryBarrier host(vk::AccessFlagBits::eMemoryWrite, vk::AccessFlagBits::eHostRead);
++    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eHost, {}, host, {}, {});
 +    cmd.end();
 +    vk::Fence fence = device->device.createFence({});
 +    vk::SubmitInfo info({}, {}, cmd, {});
 +    device->compute_queue->handle->submit(info, fence);
 +    VK_CHECK(device->device.waitForFences({ fence }, true, UINT64_MAX), "iq3 waitForFences", device);
++    device->host_read_dirty_mask.fetch_or(device->compute_queue->host_read_dirty_bit);
 +    device->device.destroyFence(fence);
 +    device->device.freeCommandBuffers(g.cmd_pool, cmd);
 +    device->device.destroyDescriptorPool(pool);
@@ -455,7 +462,13 @@ index 0000000..f5882f8
 +        return;
 +    }
 +
-+    init(device);
++    try {
++        init(device);
++    } catch (const std::exception & e) {
++        log(std::string("could not set up, staying on today's maths: ") + e.what());
++        g.failed = true;
++        return;
++    }
 +
 +    // every IQ3 matrix this graph reads (by its bytes, so two names for one matrix count once), and
 +    // whether all its uses can read the repacked layout
@@ -497,11 +510,15 @@ index 0000000..f5882f8
 +    if (uses.empty()) {
 +        return;
 +    }
-+    bool all_ok = packing;
 +    for (const auto & u : uses) {
-+        all_ok = all_ok && u.second.ok;
++        State::Streak & st = g.streaks[u.first];
++        st.run = packing && u.second.ok ? st.run + 1 : 0;
++        if (packing && !u.second.ok && g.blocked.size() < 8 && g.blocked.insert(u.second.t->name).second) {
++            const ggml_tensor * t = u.second.t;
++            log(std::string("not repacked in this graph: ") + t->name + " [" + std::to_string(t->ne[0]) + " x " +
++                std::to_string(t->ne[1]) + "]");
++        }
 +    }
-+    g.streak = all_ok ? g.streak + 1 : 0;
 +
 +    // wait for a graph still running or recorded but not sent: it may read these weights
 +    if (ctx->submit_pending || !ctx->compute_ctx.expired() || ctx->need_cleanup) {
@@ -539,9 +556,13 @@ index 0000000..f5882f8
 +            g.weights.erase(it);
 +            it = g.weights.end();
 +        }
-+        // repack only after two graphs in a row allow it, so the tail of a long prompt does not flip back and forth
++        // repack only after some graphs in a row allow it, so the tail of a long prompt does not flip back and forth
++        State::Streak & st = g.streaks[u.first];
 +        const bool was = it != g.weights.end() && it->second.packed;
-+        const bool want = packing && u.second.ok && (was || g.streak >= 2);
++        const bool want = packing && u.second.ok && (was || st.run >= st.need);
++        if (was && packing && !want) {
++            st.need = std::min(st.need * 2, 64);   // flipped back: wait longer next time
++        }
 +        if (it == g.weights.end()) {
 +            if (!want) {
 +                continue;
@@ -565,6 +586,7 @@ index 0000000..f5882f8
 +            run(device, jobs);
 +            jobs.clear();
 +            pending = 0;
++            try {
 +            if (!g.x.buf || g.x.size < w.cols * 4ull) {
 +                free_host(device, g.x);
 +                g.x = make_host(device, std::max<vk::DeviceSize>(w.cols, 32768) * 4);
@@ -574,6 +596,11 @@ index 0000000..f5882f8
 +                free_host(device, g.out);
 +                g.ref = make_host(device, std::max<vk::DeviceSize>(w.rows, 32768) * 4);
 +                g.out = make_host(device, std::max<vk::DeviceSize>(w.rows, 32768) * 4);
++            }
++            } catch (const std::exception & e) {
++                log(std::string("no room for the check: ") + e.what());
++                disable(device, "memory");
++                return;
 +            }
 +            uint32_t seed = w.rows * 31 + w.cols;
 +            for (uint32_t i = 0; i < w.cols; i++) {
@@ -592,7 +619,8 @@ index 0000000..f5882f8
 +            check.push_back(mat_vec_job(g.pipes[V_TODAY8][size][0], A, X, O, w.cols, w.rows, 1));
 +            run(device, check);
 +            uint64_t same = 0;
-+            if (compare(g.ref.ptr, g.out.ptr, w.rows, &same)) {
++            compare(g.ref.ptr, g.out.ptr, w.rows, &same);
++            if (same != w.rows) {
 +                log("a matrix did not survive rearranging and back");
 +                GGML_ABORT("iq3: restart the app (weights load fresh from the file)");
 +            }
@@ -659,7 +687,7 @@ index 0000000..f5882f8
 +        return g.pipes[variant_of(g.mode)][w][n - 1];
 +    }
 +    const bool other = g.mode == MODE_LEAN || (g.mode == MODE_TODAY16 && weights->ne[1] % 16 == 0);
-+    if (g.failed || w < 0 || !other || !g.pipes[variant_of(g.mode)][w][n - 1]) {
++    if (g.failed || !g.selftested || w < 0 || !other || !g.pipes[variant_of(g.mode)][w][n - 1]) {
 +        return dmmv;
 +    }
 +    return g.pipes[variant_of(g.mode)][w][n - 1];
@@ -667,6 +695,7 @@ index 0000000..f5882f8
 +
 +// A weight is about to be read or written from outside a graph: put its layout back.
 +static void on_access(const vk_buffer & buf) {
++    read_env();
 +    if (!g.enabled || !buf) {
 +        return;
 +    }
@@ -687,6 +716,7 @@ index 0000000..f5882f8
 +
 +// the CPU was given a pointer into a weight: that memory keeps the file's layout for good
 +static void on_pointer(const vk_buffer & buf, const ggml_tensor * tensor) {
++    read_env();
 +    if (!g.enabled || !buf || !tensor || tensor->type != GGML_TYPE_IQ3_XXS) {
 +        return;
 +    }
