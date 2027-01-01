@@ -1,13 +1,13 @@
 PS5LM: faster IQ3_XXS matrix x vector on the GPU, off unless GGML_VK_IQ3_MODE or GGML_VK_IQ3_MODE_FILE is set.
-Leaner shader, optional in-memory repacked weight layout (same size, reversible), 16-row option,
-and a self-check against today's shader that turns the feature off on any mismatch.
+Leaner shader, optional in-memory repacked weight layout, 16-row option, self-check, and a timing
+test of shader versions that runs only when the iq3bench file holds "1".
 
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h b/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h
 new file mode 100644
-index 0000000..0866661
+index 0000000..cc0fa92
 --- /dev/null
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h
-@@ -0,0 +1,718 @@
+@@ -0,0 +1,914 @@
 +// PS5LM: faster IQ3_XXS matrix x vector, switchable while running. Included once by ggml-vulkan.cpp.
 +//
 +// Off unless GGML_VK_IQ3_MODE (start mode) or GGML_VK_IQ3_MODE_FILE (a file holding one digit,
@@ -61,6 +61,7 @@ index 0000000..0866661
 +    Host x, ref, out;
 +    vk::CommandPool cmd_pool;
 +    uint64_t conversions = 0;
++    bool bench_done = false;
 +    struct Streak { int run = 0, need = 2; };
 +    std::map<std::pair<vk_buffer_struct *, vk::DeviceSize>, Streak> streaks;   // graphs in a row that allow packing
 +    std::set<std::string> blocked;                   // matrices already reported as not repackable
@@ -423,9 +424,204 @@ index 0000000..0866661
 +    return t && t->type == GGML_TYPE_IQ3_XXS;
 +}
 +
++// ---------- timing test: off unless the request file holds "1" ----------
++static std::string bench_path() {
++    const char * e = getenv("GGML_VK_IQ3_BENCH_FILE");
++    return e && *e ? e : "/data/PS5LM-Glimmer/iq3bench";
++}
++
++static bool bench_requested() {
++    FILE * f = fopen(bench_path().c_str(), "rb");
++    const int c = f ? fgetc(f) : 0;
++    if (f) {
++        fclose(f);
++    }
++    if (c != '1') {
++        g.bench_done = false;
++        return false;
++    }
++    return !g.bench_done;
++}
++
++#define IQ3_SPV(n) { n##_data, n##_subgroup_data, n##_subgroup_no_shmem_data }, { n##_len, n##_subgroup_len, n##_subgroup_no_shmem_len }
++struct Variant { const char * name; const void * spv[3]; uint64_t len[3]; uint32_t rows, groups, wave; bool packed, tables; };
++
++// Each version times one matrix x vector on random data and checks its answers against today's.
++// Own buffers only: the model's weights are not touched. A version that fails is skipped.
++static void bench(vk_device & device) {
++    g.bench_done = true;
++    FILE * out = fopen((bench_path() + "-results.txt").c_str(), "w");
++    if (!out) {
++        log("timing test: cannot write the results file");
++        return;
++    }
++    const auto say = [&](const std::string & s) {
++        fprintf(out, "%s\n", s.c_str());
++        fflush(out);
++        log("timing test: " + s);
++    };
++    init(device);
++    const void * td[3] = { arr_dmmv_iq3_xxs_f32_f32_data[0], arr_dmmv_iq3_xxs_f32_f32_data[1], arr_dmmv_iq3_xxs_f32_f32_data[2] };
++    const uint64_t tl[3] = { arr_dmmv_iq3_xxs_f32_f32_len[0], arr_dmmv_iq3_xxs_f32_f32_len[1], arr_dmmv_iq3_xxs_f32_f32_len[2] };
++    const auto today = [&](const char * name, uint32_t rows, uint32_t groups, uint32_t wave) {
++        return Variant{ name, { td[0], td[1], td[2] }, { tl[0], tl[1], tl[2] }, rows, groups, wave, false, false };
++    };
++    const std::vector<Variant> list = {
++        today("today", 8, 1, 0), today("today, 16 rows", 16, 1, 0), today("today, 4 rows", 4, 1, 0), today("today, 32 rows", 32, 1, 0),
++        today("today, big group", 8, 4, 0), today("today, wave 64", 8, 1, 64),
++        { "lean (known slow)",          IQ3_SPV(mul_mat_vec_iq3_lean_f32_f32),   8, 1, 0, false, true },
++        { "lean, signs worked out",     IQ3_SPV(mul_mat_vec_iq3_signc_f32_f32),  8, 1, 0, false, true },
++        { "no float table, signs flipped", IQ3_SPV(mul_mat_vec_iq3_xor_f32_f32), 8, 1, 0, false, false },
++        { "rearranged, today's maths",  IQ3_SPV(mul_mat_vec_iq3_plainp_f32_f32), 8, 1, 0, true, false },
++        { "rearranged, today's, 16 rows", IQ3_SPV(mul_mat_vec_iq3_plainp_f32_f32), 16, 1, 0, true, false },
++        { "rearranged, lean",           IQ3_SPV(mul_mat_vec_iq3_pack_f32_f32),   8, 1, 0, true, true },
++        { "rearranged, signs worked out", IQ3_SPV(mul_mat_vec_iq3_signcp_f32_f32), 8, 1, 0, true, true },
++        { "rearranged, signs flipped",  IQ3_SPV(mul_mat_vec_iq3_xorp_f32_f32),   8, 1, 0, true, false },
++    };
++    const bool min16 = (!device->subgroup_size_control && device->subgroup_size >= 16) ||
++                       (device->subgroup_size_control && device->subgroup_min_size <= 16 && device->subgroup_max_size >= 16);
++    const bool sub = device->subgroup_arithmetic && min16 && device->driver_id != vk::DriverId::eImaginationProprietary;
++    const uint32_t sg = std::max(device->subgroup_size, 16u);
++    const char * er = getenv("GGML_VK_IQ3_BENCH_REPS");
++    const char * es = getenv("GGML_VK_IQ3_BENCH_SECONDS");
++    const int reps = er ? std::max(1, atoi(er)) : 40;
++    const double limit = es ? atof(es) : 90.0;
++    const auto t0 = std::chrono::steady_clock::now();
++    const auto secs = [&](std::chrono::steady_clock::time_point a) {
++        return std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
++    };
++    say("subgroup " + std::to_string(device->subgroup_size) + ", shared memory " +
++        std::to_string(device->properties.limits.maxComputeSharedMemorySize));
++    need_scratch(device);
++
++    for (const auto & shape : { std::make_pair(6656u, 19968u), std::make_pair(19968u, 6656u) }) {
++        const uint32_t cols = shape.first, rows = shape.second;
++        const vk::DeviceSize bytes = (vk::DeviceSize) rows * (cols / 256) * 98;
++        say("== matrix " + std::to_string(cols) + " x " + std::to_string(rows));
++        vk_buffer A = ggml_vk_create_buffer_device(device, bytes), X = ggml_vk_create_buffer_device(device, cols * 4ull),
++                  O = ggml_vk_create_buffer_device(device, rows * 4ull);
++        Host h = make_host(device, bytes);
++        const auto copy = [&](vk::Buffer from, vk::Buffer to, vk::DeviceSize n) {
++            Job j;
++            j.copy_src = from;
++            j.copy_dst = to;
++            j.region = vk::BufferCopy(0, 0, n);
++            run_unchecked(device, { j });
++        };
++        uint32_t seed = rows;
++        uint8_t * p = (uint8_t *) h.ptr;
++        for (vk::DeviceSize i = 0; i < bytes; i++) {
++            random_float(seed);
++            p[i] = (uint8_t) (seed >> 24);
++        }
++        for (vk::DeviceSize i = 0; i < bytes; i += 98) {      // a finite half for the block scale
++            const uint16_t d = (uint16_t) (0x3000 + (p[i] << 3));
++            memcpy(p + i, &d, 2);
++        }
++        copy(h.buf, A->buffer, bytes);
++        for (uint32_t i = 0; i < cols; i++) {
++            ((float *) h.ptr)[i] = random_float(seed);
++        }
++        copy(h.buf, X->buffer, cols * 4ull);
++        std::vector<float> ref;
++        double base = 0;
++        const vk_subbuffer t = { A, 0, bytes };
++        for (const Variant & v : list) {
++            if (secs(t0) > limit) {
++                say("time limit reached, the rest is skipped");
++                break;
++            }
++            bool packed = false;
++            try {
++                const uint32_t wave = v.wave ? v.wave : sg;
++                const uint32_t wg = wave * v.groups;
++                if (v.wave && !(sub && device->subgroup_size_control && device->subgroup_max_size >= v.wave)) {
++                    say(std::string(v.name) + ": not offered by this GPU");
++                    continue;
++                }
++                const int reduc = !sub ? SHADER_REDUCTION_MODE_SHMEM : v.groups == 1 ? SHADER_REDUCTION_MODE_SUBGROUP : SHADER_REDUCTION_MODE_HYBRID;
++                const uint64_t need = 2048 + (v.tables ? 8192 : 0) + (reduc != SHADER_REDUCTION_MODE_SUBGROUP ? 2ull * v.rows * wg * 4 : 0);
++                if (need > device->properties.limits.maxComputeSharedMemorySize) {
++                    say(std::string(v.name) + ": needs too much shared memory");
++                    continue;
++                }
++                vk_pipeline pipe = make_pipeline(device, "iq3bench", v.spv[reduc], v.len[reduc], 5, sizeof(vk_mat_vec_push_constants),
++                                                 v.rows, { wg, v.rows, 1 }, sub, sub ? wave : 0);
++                const Job job = mat_vec_job(pipe, { A->buffer, 0, bytes }, { X->buffer, 0, cols * 4ull }, { O->buffer, 0, rows * 4ull }, cols, rows, 1);
++                if (v.packed) {
++                    std::vector<Job> jobs;
++                    add_repack(jobs, t, cols, 0);
++                    run_unchecked(device, jobs);
++                    packed = true;
++                }
++                memset(h.ptr, 0xff, rows * 4ull);
++                copy(h.buf, O->buffer, rows * 4ull);
++                const auto first = std::chrono::steady_clock::now();
++                run_unchecked(device, { job });
++                // one submission stays near 20 ms, so the graphics chip is never held for long
++                const int times = std::max(1, std::min(reps, (int) (0.02 / std::max(secs(first), 1e-6))));
++                copy(O->buffer, h.buf, rows * 4ull);
++                uint64_t same = 0;
++                uint32_t wrong = 0;
++                if (ref.empty()) {
++                    ref.assign((const float *) h.ptr, (const float *) h.ptr + rows);
++                } else {
++                    wrong = compare(ref.data(), h.ptr, rows, &same);
++                }
++                double best = 1e9;
++                const std::vector<Job> many(times, job);
++                for (int r = 0; r < 5 && !wrong; r++) {
++                    const auto a = std::chrono::steady_clock::now();
++                    run_unchecked(device, many);
++                    best = std::min(best, secs(a) * 1000 / times);
++                    if (secs(a) > 1.0) {
++                        break;                        // very slow: once is enough
++                    }
++                }
++                char line[200];
++                if (wrong) {
++                    snprintf(line, sizeof(line), "%s: WRONG ANSWERS (%u of %u), not timed", v.name, wrong, rows);
++                } else {
++                    if (base == 0) {
++                        base = best;
++                    }
++                    snprintf(line, sizeof(line), "%s: %.4f ms, %.2f x today", v.name, best, base / best);
++                }
++                say(line);
++            } catch (const std::exception & e) {
++                say(std::string(v.name) + ": failed (" + e.what() + ")");
++            }
++            if (packed) {
++                std::vector<Job> jobs;
++                add_repack(jobs, t, cols, 1);
++                run_unchecked(device, jobs);
++            }
++        }
++        free_host(device, h);
++    }
++    say("finished in " + std::to_string((int) secs(t0)) + " s");
++    fclose(out);
++}
++#undef IQ3_SPV
++
 +// Before a graph is recorded: pick the mode and bring every IQ3 matrix into the layout this graph
 +// needs.
 +static void prepare_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph) {
++    if (bench_requested()) {
++        std::lock_guard<std::mutex> lock(g.mutex);
++        if (ctx->submit_pending || !ctx->compute_ctx.expired() || ctx->need_cleanup) {
++            ggml_vk_synchronize(ctx);
++            if (ctx->need_cleanup) {
++                ggml_vk_graph_cleanup(ctx);
++                ctx->need_cleanup = false;
++            }
++        }
++        try {
++            bench(ctx->device);
++        } catch (const std::exception & e) {
++            log(std::string("timing test stopped: ") + e.what());
++        }
++    }
 +    read_env();
 +    if (!g.enabled || g.failed) {
 +        return;
@@ -987,10 +1183,10 @@ index 0000000..6481877
 +    }
 +}
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
-index a888981..adef9d1 100644
+index a888981..395d5e9 100644
 --- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
 +++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iq3_xxs.comp
-@@ -7,10 +7,35 @@ layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+@@ -7,10 +7,37 @@ layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
  
  FLOAT_TYPE temp[NUM_COLS][NUM_ROWS];
  
@@ -998,7 +1194,9 @@ index a888981..adef9d1 100644
 +// IQ3_PACKED also reads the layout iq3_repack.comp writes (same size: 8 rows of one block column
 +// together in 784 bytes, every read 16-byte aligned). NUM_ROWS must be a multiple of 8.
 +#if defined(IQ3_PACKED)
++#if !defined(IQ3_PLAIN) && !defined(IQ3_XOR)
 +#define IQ3_LEAN
++#endif
 +layout(binding = 0) readonly buffer RP { uvec4 rp[]; };
 +#endif
 +#if defined(IQ3_LEAN)
@@ -1026,7 +1224,7 @@ index a888981..adef9d1 100644
      uint ibi = a_offset + first_row * num_blocks_per_row + i;
      [[unroll]] for (uint n = 0; n < num_rows; ++n) {
          const float d = float(data_a[ibi].d);
-@@ -18,18 +43,39 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+@@ -18,18 +45,51 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
              data_a_packed16[ibi].qs[QUANT_K / 8 + 2 * ib32],
              data_a_packed16[ibi].qs[QUANT_K / 8 + 2 * ib32 + 1]));
          const float db = d * 0.5 * (0.5 + (signscale >> 28));
@@ -1040,7 +1238,19 @@ index a888981..adef9d1 100644
              const uint qs1 = data_a[ibi].qs[8 * ib32 + 4 * (itid & 1) + 2 * l + 1];
 +#endif
              const uint sign = bitfieldExtract(signscale, 7 * int(2 * (itid & 1) + l), 7);
-+#if defined(IQ3_LEAN)
++#if defined(IQ3_SIGNCALC) || defined(IQ3_XOR)
++            // timing test: sign flips worked out, not read from a table
++            const uint p8 = sign | ((bitCount(sign) & 1u) << 7);
++            const uvec4 f0 = ((uvec4(p8) >> uvec4(0, 1, 2, 3)) & 1u) << 31;
++            const uvec4 f1 = ((uvec4(p8) >> uvec4(4, 5, 6, 7)) & 1u) << 31;
++#if defined(IQ3_XOR)
++            const vec4 g0 = uintBitsToFloat(floatBitsToUint(vec4(unpack8(iq3xxs_grid[qs0]))) ^ f0);
++            const vec4 g1 = uintBitsToFloat(floatBitsToUint(vec4(unpack8(iq3xxs_grid[qs1]))) ^ f1);
++#else
++            const vec4 g0 = uintBitsToFloat(gridf[qs0] ^ f0);
++            const vec4 g1 = uintBitsToFloat(gridf[qs1] ^ f1);
++#endif
++#elif defined(IQ3_LEAN)
 +            const vec4 g0 = uintBitsToFloat(gridf[qs0] ^ signm[0][sign]);
 +            const vec4 g1 = uintBitsToFloat(gridf[qs1] ^ signm[1][sign]);
 +#else
@@ -1053,7 +1263,7 @@ index a888981..adef9d1 100644
                  const vec4 b0 = vec4(data_b_v4[(j*p.batch_stride_b + b_offset + y_idx) / 4 + 2*l + 0]);
                  const vec4 b4 = vec4(data_b_v4[(j*p.batch_stride_b + b_offset + y_idx) / 4 + 2*l + 1]);
  
-+#if defined(IQ3_LEAN)
++#if defined(IQ3_LEAN) || defined(IQ3_XOR)
 +                FLOAT_TYPE sum = fma(FLOAT_TYPE(b4.w), FLOAT_TYPE(g1.w), FLOAT_TYPE(0.0));
 +                sum = fma(FLOAT_TYPE(b4.z), FLOAT_TYPE(g1.z), sum);
 +                sum = fma(FLOAT_TYPE(b4.y), FLOAT_TYPE(g1.y), sum);
@@ -1066,7 +1276,7 @@ index a888981..adef9d1 100644
                  FLOAT_TYPE sum =
                        fma(FLOAT_TYPE(b0.x), FLOAT_TYPE((sign &   1) != 0 ? -grid0.x : grid0.x),
                        fma(FLOAT_TYPE(b0.y), FLOAT_TYPE((sign &   2) != 0 ? -grid0.y : grid0.y),
-@@ -40,11 +86,17 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
+@@ -40,11 +100,17 @@ void calc_superblock(const uint a_offset, const uint b_offset, const uint itid,
                        fma(FLOAT_TYPE(b4.z), FLOAT_TYPE((sign &  64) != 0 ? -grid1.z : grid1.z),
                        fma(FLOAT_TYPE(b4.w), FLOAT_TYPE((sign7 &  1) != 0 ? -grid1.w : grid1.w),
                        FLOAT_TYPE(0.0)))))))));
@@ -1084,7 +1294,7 @@ index a888981..adef9d1 100644
  }
  
  void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
-@@ -75,6 +127,17 @@ void main() {
+@@ -75,6 +141,17 @@ void main() {
      const uint first_row = NUM_ROWS * (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.z);
  
      init_iq_shmem(gl_WorkGroupSize);
@@ -1103,18 +1313,26 @@ index a888981..adef9d1 100644
      // do NUM_ROWS at a time, unless there aren't enough remaining rows
      if (first_row + NUM_ROWS <= p.stride_d) {
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
-index a46e0e0..0f5b920 100644
+index a46e0e0..5f131e6 100644
 --- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
 +++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
-@@ -803,6 +803,18 @@ void process_shaders() {
+@@ -803,6 +803,26 @@ void process_shaders() {
          string_to_spv("mul_mat_vec_" + tname + "_f16_f32_subgroup", shader, merge_maps(base_dict, {{data_a_key, "1"}, {"B_TYPE", "float16_t"}, {"B_TYPEV2", "f16vec2"}, {"B_TYPEV4", "f16vec4"}, {"D_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}}));
  
          string_to_spv("mul_mat_vec_" + tname + "_f32_f32_subgroup_no_shmem", shader, merge_maps(base_dict, {{data_a_key, "1"}, {"B_TYPE", "float"}, {"B_TYPEV2", "vec2"}, {"B_TYPEV4", "vec4"}, {"D_TYPE", "float"}, {"USE_SUBGROUP_ADD_NO_SHMEM", "1"}}));
 +        // PS5LM: leaner and repacked IQ3_XXS variants (see ggml-vulkan-iq3pack.h)
 +        if (tname == "iq3_xxs") {
-+            for (const char * v : { "lean", "pack" }) {
-+                const std::string def = std::string(v) == "lean" ? "IQ3_LEAN" : "IQ3_PACKED";
-+                const std::map<std::string, std::string> d = merge_maps(base_dict, {{data_a_key, "1"}, {"B_TYPE", "float"}, {"B_TYPEV2", "vec2"}, {"B_TYPEV4", "vec4"}, {"D_TYPE", "float"}, {def, "1"}});
++            const std::vector<std::pair<std::string, std::vector<std::string>>> iq3 = {
++                { "lean", { "IQ3_LEAN" } }, { "pack", { "IQ3_PACKED" } },
++                // timing test only
++                { "signc", { "IQ3_LEAN", "IQ3_SIGNCALC" } }, { "signcp", { "IQ3_PACKED", "IQ3_SIGNCALC" } },
++                { "xor", { "IQ3_XOR" } }, { "xorp", { "IQ3_PACKED", "IQ3_XOR" } }, { "plainp", { "IQ3_PACKED", "IQ3_PLAIN" } },
++            };
++            for (const auto & [v, defs] : iq3) {
++                std::map<std::string, std::string> d = merge_maps(base_dict, {{data_a_key, "1"}, {"B_TYPE", "float"}, {"B_TYPEV2", "vec2"}, {"B_TYPEV4", "vec4"}, {"D_TYPE", "float"}});
++                for (const auto & def : defs) {
++                    d[def] = "1";
++                }
 +                const std::string n = std::string("mul_mat_vec_iq3_") + v + "_f32_f32";
 +                string_to_spv(n, shader, d);
 +                string_to_spv(n + "_subgroup", shader, merge_maps(d, {{"USE_SUBGROUP_ADD", "1"}}));
