@@ -4,10 +4,10 @@ and a self-check against today's shader that turns the feature off on any mismat
 
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h b/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h
 new file mode 100644
-index 0000000..096cf41
+index 0000000..f5882f8
 --- /dev/null
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h
-@@ -0,0 +1,591 @@
+@@ -0,0 +1,688 @@
 +// PS5LM: faster IQ3_XXS matrix x vector, switchable while running. Included once by ggml-vulkan.cpp.
 +//
 +// Off unless GGML_VK_IQ3_MODE (start mode) or GGML_VK_IQ3_MODE_FILE (a file holding one digit,
@@ -21,6 +21,9 @@ index 0000000..096cf41
 +#pragma once
 +
 +#include <map>
++#include <set>
++
++bool ggml_backend_buffer_is_vk(ggml_backend_buffer_t buffer);
 +
 +namespace iq3pack {
 +
@@ -58,9 +61,14 @@ index 0000000..096cf41
 +    Host x, ref, out;
 +    vk::CommandPool cmd_pool;
 +    uint64_t conversions = 0;
++    int streak = 0;                                  // graphs in a row that could use the packed layout
++    std::set<const vk_buffer_struct *> no_pack;      // a weight pointer was handed to the CPU
 +};
 +
 +static State g;
++
++static const vk::DeviceSize MAX_BYTES = 64ull << 20;     // largest matrix that is repacked; scratch size
++static const vk::DeviceSize MAX_SUBMIT = 128ull << 20;   // weight bytes per submission: short jobs, no GPU watchdog
 +
 +static void log(const std::string & s) { std::cerr << "ggml_vulkan: iq3: " << s << std::endl; }
 +
@@ -113,7 +121,7 @@ index 0000000..096cf41
 +
 +// Runs the jobs in order on the compute queue and waits. A full barrier before and after each one
 +// also orders them after any graph already submitted to this queue.
-+static void run(vk_device & device, const std::vector<Job> & jobs) {
++static void run_unchecked(vk_device & device, const std::vector<Job> & jobs) {
 +    if (jobs.empty()) {
 +        return;
 +    }
@@ -149,6 +157,15 @@ index 0000000..096cf41
 +    device->device.destroyFence(fence);
 +    device->device.freeCommandBuffers(g.cmd_pool, cmd);
 +    device->device.destroyDescriptorPool(pool);
++}
++
++static void run(vk_device & device, const std::vector<Job> & jobs) {
++    try {
++        run_unchecked(device, jobs);
++    } catch (const std::exception & e) {
++        log(std::string("GPU error while rearranging weights: ") + e.what());
++        GGML_ABORT("iq3: weights may be half rearranged; restart the app (they load fresh from the file)");
++    }
 +}
 +
 +static vk_pipeline make_pipeline(vk_device & device, const char * name, const void * spv, size_t len, uint32_t params,
@@ -188,6 +205,14 @@ index 0000000..096cf41
 +        const uint64_t pack_len[3] = { mul_mat_vec_iq3_pack_f32_f32_len, mul_mat_vec_iq3_pack_f32_f32_subgroup_len, mul_mat_vec_iq3_pack_f32_f32_subgroup_no_shmem_len };
 +        for (uint32_t c = 0; c < mul_mat_vec_max_cols; c++) {
 +            const auto mk = [&](int v, const void * spv, uint64_t len, uint32_t rows) {
++                // grid table, sign tables (lean, pack) and the shared-memory sum (all but one-subgroup mode)
++                uint64_t need = 2048 + (v == V_LEAN || v == V_PACK || v == V_PACK16 ? 8192 : 0);
++                if (reduc != SHADER_REDUCTION_MODE_SUBGROUP) {
++                    need += (uint64_t) (c + 1) * rows * wg * sizeof(float);
++                }
++                if (need > device->properties.limits.maxComputeSharedMemorySize) {
++                    return;
++                }
 +                g.pipes[v][w][c] = make_pipeline(device, "iq3pack_mul_mat_vec", spv, len, 5, sizeof(vk_mat_vec_push_constants),
 +                                                 rows, { wg, rows, c + 1 }, use_subgroups16, force16);
 +            };
@@ -234,12 +259,9 @@ index 0000000..096cf41
 +    jobs.push_back(j);
 +}
 +
-+static void need_scratch(vk_device & device, vk::DeviceSize bytes) {
-+    if (!g.scratch || g.scratch->size < bytes) {
-+        if (g.scratch) {
-+            ggml_vk_destroy_buffer(g.scratch);
-+        }
-+        g.scratch = ggml_vk_create_buffer_device(device, bytes);
++static void need_scratch(vk_device & device) {
++    if (!g.scratch) {
++        g.scratch = ggml_vk_create_buffer_device(device, MAX_BYTES);
 +    }
 +}
 +
@@ -288,15 +310,21 @@ index 0000000..096cf41
 +        for (uint32_t i = 0; i < mul_mat_vec_max_cols * cols; i++) {
 +            ((float *) x.ptr)[i] = random_float(seed);
 +        }
-+        need_scratch(device, bytes);
++        need_scratch(device);
 +        vk_subbuffer t = { std::make_shared<vk_buffer_struct>(), 0, bytes };
 +        t.buffer->buffer = a.buf;                                // size stays 0: not freed by the struct
 +        const vk::DescriptorBufferInfo A(a.buf, 0, bytes), X(x.buf, 0, x.size), R(ref.buf, 0, ref.size), O(out.buf, 0, out.size);
 +        for (uint32_t n = 1; n <= mul_mat_vec_max_cols; n++) {
++            if (!g.pipes[V_TODAY8][w][n - 1]) {
++                continue;
++            }
 +            memset(ref.ptr, 0, ref.size);
 +            run(device, { mat_vec_job(g.pipes[V_TODAY8][w][n - 1], A, X, R, cols, rows, n) });
 +            for (int v : { V_LEAN, V_TODAY16, V_PACK, V_PACK16 }) {
 +                const bool packed = v == V_PACK || v == V_PACK16;
++                if (!g.pipes[v][w][n - 1]) {
++                    continue;
++                }
 +                std::vector<Job> jobs;
 +                if (packed) {
 +                    add_repack(jobs, t, cols, 0);
@@ -343,11 +371,11 @@ index 0000000..096cf41
 +            continue;
 +        }
 +        if (w.packed && (!only || only == buf.get())) {
-+            need_scratch(device, w.bytes);
++            need_scratch(device);
 +            add_repack(jobs, { buf, w.offset, w.bytes }, w.cols, 1);
 +            w.packed = false;
 +            pending += w.bytes;
-+            if (pending > (1ull << 30)) {       // short submissions: no GPU watchdog
++            if (pending >= MAX_SUBMIT) {
 +                run(device, jobs);
 +                jobs.clear();
 +                pending = 0;
@@ -362,6 +390,26 @@ index 0000000..096cf41
 +    log(std::string("FAILED (") + why + "): back to today's maths until the app restarts");
 +    g.failed = true;
 +    unpack_all(device);
++}
++
++static int variant_of(int mode) {
++    return mode == MODE_PACK16 ? V_PACK16 : mode == MODE_PACK ? V_PACK : mode == MODE_LEAN ? V_LEAN : V_TODAY16;
++}
++
++// the pipeline ggml itself would take, and its workgroup size index (-1: not one of ours)
++static int size_index(vk_device_struct * device, vk_pipeline dmmv, uint32_t n) {
++    for (uint32_t w = 0; w < DMMV_WG_SIZE_COUNT; w++) {
++        if (device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_IQ3_XXS][n - 1] == dmmv) {
++            return (int) w;
++        }
++    }
++    return -1;
++}
++
++// only a model's own weight memory: never a copy in a compute buffer, never one the CPU points into
++static bool is_weight(const ggml_tensor * t) {
++    return t->op == GGML_OP_NONE && t->buffer && t->data && ggml_backend_buffer_is_vk(t->buffer) &&
++           ggml_backend_buffer_get_usage(t->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS;
 +}
 +
 +static bool is_iq3(const ggml_tensor * t) {
@@ -407,8 +455,12 @@ index 0000000..096cf41
 +        return;
 +    }
 +
-+    // every IQ3 matrix this graph reads, and whether all its uses can read the repacked layout
-+    std::map<const ggml_tensor *, bool> uses;
++    init(device);
++
++    // every IQ3 matrix this graph reads (by its bytes, so two names for one matrix count once), and
++    // whether all its uses can read the repacked layout
++    struct Use { const ggml_tensor * t; bool ok; };
++    std::map<std::pair<vk_buffer_struct *, vk::DeviceSize>, Use> uses;
 +    for (int i = 0; i < cgraph->n_nodes; i++) {
 +        const ggml_tensor * node = cgraph->nodes[i];
 +        if (node->op == GGML_OP_NONE || node->op == GGML_OP_RESHAPE || node->op == GGML_OP_VIEW ||
@@ -421,22 +473,35 @@ index 0000000..096cf41
 +            while (base && base->view_src) {
 +                base = base->view_src;
 +            }
-+            if (!is_iq3(base) || !base->buffer || !base->data) {
++            if (!is_iq3(base) || !is_weight(base)) {
 +                continue;
 +            }
 +            const ggml_tensor * x = node->src[1];
-+            const bool ok = node->op == GGML_OP_MUL_MAT && s == 0 && src == base &&
++            bool ok = node->op == GGML_OP_MUL_MAT && s == 0 && src == base &&
 +                base->ne[2] == 1 && base->ne[3] == 1 && base->ne[0] % 256 == 0 && base->ne[1] % 16 == 0 &&
-+                ggml_is_contiguous(base) && ggml_nbytes(base) <= std::min<uint64_t>(64ull << 20, device->properties.limits.maxStorageBufferRange) &&
++                ggml_is_contiguous(base) && ggml_nbytes(base) <= std::min<uint64_t>(MAX_BYTES, device->properties.limits.maxStorageBufferRange) &&
 +                x && x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) && x->ne[0] == base->ne[0] &&
 +                x->ne[2] == 1 && x->ne[3] == 1 && node->ne[1] <= ggml_vk_mul_mat_vec_max_cols(device);
-+            auto it = uses.emplace(base, true).first;
-+            it->second = it->second && ok;
++            if (ok && packing) {                     // the repacked shader must exist for this shape
++                const uint32_t n = (uint32_t) node->ne[1];
++                vk_pipeline dmmv = ggml_vk_get_dequantize_mul_mat_vec(ctx, GGML_TYPE_IQ3_XXS, GGML_TYPE_F32, n, base->ne[1], base->ne[0]);
++                const int w = dmmv ? size_index(device.get(), dmmv, n) : -1;
++                ok = w >= 0 && g.pipes[variant_of(g.mode)][w][n - 1];
++            }
++            const vk_subbuffer sub = ggml_vk_tensor_subbuffer(ctx, base);
++            ok = ok && !g.no_pack.count(sub.buffer.get());
++            auto it = uses.emplace(std::make_pair(sub.buffer.get(), (vk::DeviceSize) sub.offset), Use{ base, true }).first;
++            it->second.ok = it->second.ok && ok;
 +        }
 +    }
 +    if (uses.empty()) {
 +        return;
 +    }
++    bool all_ok = packing;
++    for (const auto & u : uses) {
++        all_ok = all_ok && u.second.ok;
++    }
++    g.streak = all_ok ? g.streak + 1 : 0;
 +
 +    // wait for a graph still running or recorded but not sent: it may read these weights
 +    if (ctx->submit_pending || !ctx->compute_ctx.expired() || ctx->need_cleanup) {
@@ -447,13 +512,18 @@ index 0000000..096cf41
 +        }
 +    }
 +
-+    init(device);
 +    if (g.mode != MODE_TODAY && !g.selftested) {
-+        g.selftested = true;
-+        if (!selftest(device)) {
++        bool passed = false;
++        try {
++            passed = selftest(device);
++        } catch (const std::exception & e) {
++            log(std::string("self-check could not run: ") + e.what());
++        }
++        if (!passed) {
 +            disable(device, "self-check");
 +            return;
 +        }
++        g.selftested = true;
 +    }
 +
 +    std::vector<Job> jobs;
@@ -461,7 +531,7 @@ index 0000000..096cf41
 +    uint32_t count = 0;
 +    const auto start = std::chrono::steady_clock::now();
 +    for (const auto & u : uses) {
-+        const ggml_tensor * t = u.first;
++        const ggml_tensor * t = u.second.t;
 +        const vk_subbuffer sub = ggml_vk_tensor_subbuffer(ctx, t);
 +        const auto key = std::make_pair(sub.buffer.get(), (vk::DeviceSize) sub.offset);
 +        auto it = g.weights.find(key);
@@ -469,7 +539,9 @@ index 0000000..096cf41
 +            g.weights.erase(it);
 +            it = g.weights.end();
 +        }
-+        const bool want = packing && u.second;
++        // repack only after two graphs in a row allow it, so the tail of a long prompt does not flip back and forth
++        const bool was = it != g.weights.end() && it->second.packed;
++        const bool want = packing && u.second.ok && (was || g.streak >= 2);
 +        if (it == g.weights.end()) {
 +            if (!want) {
 +                continue;
@@ -487,7 +559,7 @@ index 0000000..096cf41
 +            continue;
 +        }
 +        const vk_subbuffer exact_sub = { sub.buffer, sub.offset, w.bytes };
-+        need_scratch(device, w.bytes);
++        need_scratch(device);
 +        if (want && !w.verified) {
 +            // this matrix with today's shader, rearranged with the new one: the answers must agree
 +            run(device, jobs);
@@ -509,18 +581,37 @@ index 0000000..096cf41
 +            }
 +            const uint32_t size = w.rows <= 384 ? DMMV_WG_SIZE_LARGE : DMMV_WG_SIZE_SUBGROUP;
 +            const vk::DescriptorBufferInfo A(sub.buffer->buffer, sub.offset, w.bytes), X(g.x.buf, 0, w.cols * 4ull);
++            const vk::DescriptorBufferInfo O(g.out.buf, 0, w.rows * 4ull);
++            memset(g.ref.ptr, 0xff, w.rows * 4ull);
++            memset(g.out.ptr, 0xff, w.rows * 4ull);
 +            run(device, { mat_vec_job(g.pipes[V_TODAY8][size][0], A, X, { g.ref.buf, 0, w.rows * 4ull }, w.cols, w.rows, 1) });
++            // forth and back once, today's shader must still give the same answers
 +            std::vector<Job> check;
 +            add_repack(check, exact_sub, w.cols, 0);
-+            check.push_back(mat_vec_job(g.pipes[g.mode == MODE_PACK16 ? V_PACK16 : V_PACK][size][0], A, X,
-+                                        { g.out.buf, 0, w.rows * 4ull }, w.cols, w.rows, 1));
++            add_repack(check, exact_sub, w.cols, 1);
++            check.push_back(mat_vec_job(g.pipes[V_TODAY8][size][0], A, X, O, w.cols, w.rows, 1));
 +            run(device, check);
-+            w.packed = true;
 +            uint64_t same = 0;
 +            if (compare(g.ref.ptr, g.out.ptr, w.rows, &same)) {
++                log("a matrix did not survive rearranging and back");
++                GGML_ABORT("iq3: restart the app (weights load fresh from the file)");
++            }
++            // now the new shader on the repacked bytes; scratch keeps the original for the fallback
++            check.clear();
++            memset(g.out.ptr, 0xff, w.rows * 4ull);
++            add_repack(check, exact_sub, w.cols, 0);
++            check.push_back(mat_vec_job(g.pipes[variant_of(g.mode)][size][0], A, X, O, w.cols, w.rows, 1));
++            run(device, check);
++            if (compare(g.ref.ptr, g.out.ptr, w.rows, &same)) {
++                Job back;
++                back.copy_src = g.scratch->buffer;
++                back.copy_dst = sub.buffer->buffer;
++                back.region = vk::BufferCopy(0, sub.offset, w.bytes);
++                run(device, { back });
 +                disable(device, "a matrix gave different answers");
 +                return;
 +            }
++            w.packed = true;
 +            w.verified = true;
 +        } else {
 +            add_repack(jobs, exact_sub, w.cols, want ? 0 : 1);
@@ -529,7 +620,7 @@ index 0000000..096cf41
 +        count++;
 +        converted += w.bytes;
 +        pending += w.bytes;
-+        if (pending > (1ull << 30)) {
++        if (pending >= MAX_SUBMIT) {
 +            run(device, jobs);
 +            jobs.clear();
 +            pending = 0;
@@ -547,7 +638,11 @@ index 0000000..096cf41
 +
 +// The pipeline to use for a matrix x vector step, given the one ggml picked.
 +static vk_pipeline pick(ggml_backend_vk_context * ctx, const ggml_tensor * weights, vk_pipeline dmmv, uint32_t n) {
-+    if (!g.ready || !is_iq3(weights) || g.device != ctx->device.get() || n < 1 || n > mul_mat_vec_max_cols) {
++    if (!g.enabled || !is_iq3(weights) || n < 1 || n > mul_mat_vec_max_cols) {
++        return dmmv;
++    }
++    std::lock_guard<std::mutex> lock(g.mutex);
++    if (!g.ready || g.device != ctx->device.get()) {
 +        return dmmv;
 +    }
 +    bool packed = false;
@@ -556,51 +651,53 @@ index 0000000..096cf41
 +        auto it = g.weights.find(std::make_pair(sub.buffer.get(), (vk::DeviceSize) sub.offset));
 +        packed = it != g.weights.end() && it->second.packed && it->second.alive.lock() == sub.buffer;
 +    }
-+    for (uint32_t w = 0; w < DMMV_WG_SIZE_COUNT; w++) {
-+        if (ctx->device->pipeline_dequant_mul_mat_vec_f32_f32[w][GGML_TYPE_IQ3_XXS][n - 1] != dmmv) {
-+            continue;
++    const int w = size_index(g.device, dmmv, n);
++    if (packed) {
++        if (w < 0 || !g.pipes[variant_of(g.mode)][w][n - 1]) {
++            GGML_ABORT("iq3: repacked weights reached a shader that cannot read them");
 +        }
-+        if (packed) {
-+            return g.pipes[g.mode == MODE_PACK16 ? V_PACK16 : V_PACK][w][n - 1];
-+        }
-+        if (g.failed) {
-+            return dmmv;
-+        }
-+        if (g.mode == MODE_LEAN) {
-+            return g.pipes[V_LEAN][w][n - 1];
-+        }
-+        if (g.mode == MODE_TODAY16 && weights->ne[1] % 16 == 0) {
-+            return g.pipes[V_TODAY16][w][n - 1];
-+        }
++        return g.pipes[variant_of(g.mode)][w][n - 1];
++    }
++    const bool other = g.mode == MODE_LEAN || (g.mode == MODE_TODAY16 && weights->ne[1] % 16 == 0);
++    if (g.failed || w < 0 || !other || !g.pipes[variant_of(g.mode)][w][n - 1]) {
 +        return dmmv;
 +    }
-+    if (packed) {
-+        GGML_ABORT("iq3: repacked weights reached a shader that cannot read them");
-+    }
-+    return dmmv;
++    return g.pipes[variant_of(g.mode)][w][n - 1];
 +}
 +
 +// A weight is about to be read or written from outside a graph: put its layout back.
 +static void on_access(const vk_buffer & buf) {
-+    if (!g.ready || !buf) {
++    if (!g.enabled || !buf) {
 +        return;
 +    }
 +    std::lock_guard<std::mutex> lock(g.mutex);
++    if (!g.ready) {
++        return;
++    }
 +    for (const auto & w : g.weights) {
 +        if (w.first.first == buf.get() && w.second.packed) {
 +            vk_device device = buf->device;
 +            if (device.get() == g.device) {
-+                device->device.waitIdle();
-+                unpack_all(device, buf.get());
++                unpack_all(device, buf.get());   // its barriers order it after submitted graphs
 +            }
 +            return;
 +        }
 +    }
 +}
 +
++// the CPU was given a pointer into a weight: that memory keeps the file's layout for good
++static void on_pointer(const vk_buffer & buf, const ggml_tensor * tensor) {
++    if (!g.enabled || !buf || !tensor || tensor->type != GGML_TYPE_IQ3_XXS) {
++        return;
++    }
++    on_access(buf);
++    std::lock_guard<std::mutex> lock(g.mutex);
++    g.no_pack.insert(buf.get());
++}
++
 +} // namespace iq3pack
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 34be7d6..394dc3a 100644
+index 34be7d6..7c6997c 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -7930,6 +7930,8 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
@@ -622,7 +719,23 @@ index 34be7d6..394dc3a 100644
      if (ggml_nbytes(src0) > ctx->device->properties.limits.maxStorageBufferRange) {
          dmmv = ggml_vk_get_64b_indexing_pipeline(ctx, dmmv);
      }
-@@ -14632,6 +14637,7 @@ void ggml_backend_vk_buffer_memset_tensor(ggml_backend_buffer_t buffer, ggml_ten
+@@ -14600,6 +14605,7 @@ void * ggml_backend_vk_buffer_get_base(ggml_backend_buffer_t buffer) {
+ }
+ 
+ void * ggml_backend_vk_buffer_get_host_ptr(ggml_backend_buffer_t buffer, const ggml_tensor * tensor) {
++    iq3pack::on_pointer(((ggml_backend_vk_buffer_context *) buffer->context)->dev_buffer, tensor->view_src ? tensor->view_src : tensor);
+     ggml_backend_vk_buffer_context * buf_ctx = (ggml_backend_vk_buffer_context *) buffer->context;
+     vk_buffer buf = buf_ctx->dev_buffer;
+     if (!buf || !buf->ptr ||
+@@ -14619,6 +14625,7 @@ enum ggml_status ggml_backend_vk_buffer_init_tensor(ggml_backend_buffer_t buffer
+ }
+ 
+ void ggml_backend_vk_buffer_memset_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, uint8_t value, size_t offset, size_t size) {
++    iq3pack::on_access(((ggml_backend_vk_buffer_context *) buffer->context)->dev_buffer);
+     VK_LOG_DEBUG("ggml_backend_vk_buffer_memset_tensor(" << buffer << ", " << tensor << ", " << value << ", " << offset << ", " << size << ")");
+     ggml_backend_vk_buffer_context * buf_ctx = (ggml_backend_vk_buffer_context *)buffer->context;
+     vk_buffer buf = buf_ctx->dev_buffer;
+@@ -14632,6 +14639,7 @@ void ggml_backend_vk_buffer_memset_tensor(ggml_backend_buffer_t buffer, ggml_ten
  }
  
  void ggml_backend_vk_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
@@ -630,7 +743,15 @@ index 34be7d6..394dc3a 100644
      VK_LOG_DEBUG("ggml_backend_vk_buffer_set_tensor(" << buffer << ", " << tensor << ", " << data << ", " << offset << ", " << size << ")");
      ggml_backend_vk_buffer_context * buf_ctx = (ggml_backend_vk_buffer_context *)buffer->context;
      vk_buffer buf = buf_ctx->dev_buffer;
-@@ -14658,6 +14664,7 @@ void ggml_backend_vk_buffer_set_tensor_2d(ggml_backend_buffer_t buffer, ggml_ten
+@@ -14645,6 +14653,7 @@ void ggml_backend_vk_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor
+ 
+ void ggml_backend_vk_buffer_set_tensor_2d(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset,
+                                                  size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
++    iq3pack::on_access(((ggml_backend_vk_buffer_context *) buffer->context)->dev_buffer);
+     VK_LOG_DEBUG("ggml_backend_vk_buffer_set_tensor_2d(" << buffer << ", " << tensor << ", " << data << ", " << offset << ", " << size << ", " <<
+                  n_copies << ", " << stride_tensor << ", " << stride_data << ")");
+     ggml_backend_vk_buffer_context * buf_ctx = (ggml_backend_vk_buffer_context *)buffer->context;
+@@ -14658,6 +14667,7 @@ void ggml_backend_vk_buffer_set_tensor_2d(ggml_backend_buffer_t buffer, ggml_ten
  }
  
  void ggml_backend_vk_buffer_get_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
@@ -638,7 +759,15 @@ index 34be7d6..394dc3a 100644
      VK_LOG_DEBUG("ggml_backend_vk_buffer_get_tensor(" << buffer << ", " << tensor << ", " << data << ", " << offset << ", " << size << ")");
      ggml_backend_vk_buffer_context * buf_ctx = (ggml_backend_vk_buffer_context *)buffer->context;
  
-@@ -14686,6 +14693,10 @@ void ggml_backend_vk_buffer_get_tensor_2d(ggml_backend_buffer_t buffer, const gg
+@@ -14672,6 +14682,7 @@ void ggml_backend_vk_buffer_get_tensor(ggml_backend_buffer_t buffer, const ggml_
+ 
+ void ggml_backend_vk_buffer_get_tensor_2d(ggml_backend_buffer_t buffer, const ggml_tensor * tensor, void * data, size_t offset,
+                                                  size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
++    iq3pack::on_access(((ggml_backend_vk_buffer_context *) buffer->context)->dev_buffer);
+     VK_LOG_DEBUG("ggml_backend_vk_buffer_get_tensor_2d(" << buffer << ", " << tensor << ", " << data << ", " << offset << ", " << size << ", " <<
+                  n_copies << ", " << stride_tensor << ", " << stride_data << ")");
+     ggml_backend_vk_buffer_context * buf_ctx = (ggml_backend_vk_buffer_context *)buffer->context;
+@@ -14686,6 +14697,10 @@ void ggml_backend_vk_buffer_get_tensor_2d(ggml_backend_buffer_t buffer, const gg
  }
  
  bool ggml_backend_vk_buffer_cpy_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * src, ggml_tensor * dst) {
@@ -649,7 +778,37 @@ index 34be7d6..394dc3a 100644
      if (ggml_nbytes(src) == 0) {
          return true;
      }
-@@ -14774,6 +14785,7 @@ void ggml_backend_vk_buffer_sync_host_read(ggml_backend_buffer_t buffer) {
+@@ -14713,6 +14728,7 @@ static vk_buffer & ggml_vk_tensor_dev_buffer(const ggml_tensor * tensor) {
+ 
+ void ggml_backend_vk_buffer_set_tensor_n(ggml_backend_buffer_t buffer, ggml_tensor * const * tensors, const void * const * data,
+                                          const size_t * offsets, const size_t * sizes, size_t n_tensors) {
++    iq3pack::on_access(((ggml_backend_vk_buffer_context *) buffer->context)->dev_buffer);
+     VK_LOG_DEBUG("ggml_backend_vk_buffer_set_tensor_n(" << buffer << ", " << n_tensors << ")");
+     std::vector<vk_buffer_region> regions(n_tensors);
+     for (size_t i = 0; i < n_tensors; i++) {
+@@ -14725,6 +14741,7 @@ void ggml_backend_vk_buffer_set_tensor_n(ggml_backend_buffer_t buffer, ggml_tens
+ 
+ void ggml_backend_vk_buffer_get_tensor_n(ggml_backend_buffer_t buffer, const ggml_tensor * const * tensors, void * const * data,
+                                          const size_t * offsets, const size_t * sizes, size_t n_tensors) {
++    iq3pack::on_access(((ggml_backend_vk_buffer_context *) buffer->context)->dev_buffer);
+     VK_LOG_DEBUG("ggml_backend_vk_buffer_get_tensor_n(" << buffer << ", " << n_tensors << ")");
+     std::vector<vk_buffer_region> regions(n_tensors);
+     for (size_t i = 0; i < n_tensors; i++) {
+@@ -14736,6 +14753,13 @@ void ggml_backend_vk_buffer_get_tensor_n(ggml_backend_buffer_t buffer, const ggm
+ }
+ 
+ bool ggml_backend_vk_buffer_cpy_tensor_n(ggml_backend_buffer_t buffer, const ggml_tensor * const * srcs, ggml_tensor * const * dsts, size_t n_tensors) {
++    iq3pack::on_access(((ggml_backend_vk_buffer_context *) buffer->context)->dev_buffer);
++    for (size_t i = 0; i < n_tensors; i++) {
++        const ggml_tensor * from = srcs[i]->view_src ? srcs[i]->view_src : srcs[i];
++        if (from->buffer && ggml_backend_buffer_is_vk(from->buffer)) {
++            iq3pack::on_access(((ggml_backend_vk_buffer_context *) from->buffer->context)->dev_buffer);
++        }
++    }
+     VK_LOG_DEBUG("ggml_backend_vk_buffer_cpy_tensor_n(" << buffer << ", " << n_tensors << ")");
+     for (size_t i = 0; i < n_tensors; i++) {
+         if (!ggml_backend_buffer_is_vk(srcs[i]->view_src ? srcs[i]->view_src->buffer : srcs[i]->buffer)) {
+@@ -14774,6 +14798,7 @@ void ggml_backend_vk_buffer_sync_host_read(ggml_backend_buffer_t buffer) {
  }
  
  void ggml_backend_vk_buffer_clear(ggml_backend_buffer_t buffer, uint8_t value) {
@@ -657,7 +816,20 @@ index 34be7d6..394dc3a 100644
      ggml_backend_vk_buffer_context * ctx = (ggml_backend_vk_buffer_context *)buffer->context;
  
      // set all bytes of a u32 to the same 1 byte value
-@@ -14976,6 +14988,12 @@ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_ten
+@@ -14919,6 +14944,12 @@ static ggml_backend_buffer_type_t ggml_backend_vk_get_default_buffer_type(ggml_b
+ 
+ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset,
+                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
++    {
++        ggml_backend_buffer_t b = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
++        if (b && ggml_backend_buffer_is_vk(b)) {
++            iq3pack::on_access(((ggml_backend_vk_buffer_context *) b->context)->dev_buffer);
++        }
++    }
+     VK_LOG_DEBUG("ggml_backend_vk_set_tensor_2d_async(" << size << ", " << n_copies << ")");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+     GGML_ASSERT((tensor->buffer->buft == ggml_backend_vk_get_default_buffer_type(backend) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
+@@ -14976,12 +15007,24 @@ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_ten
  }
  
  static void ggml_backend_vk_set_tensor_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
@@ -670,7 +842,19 @@ index 34be7d6..394dc3a 100644
      VK_LOG_DEBUG("ggml_backend_vk_set_tensor_async(" << size << ")");
      ggml_backend_vk_set_tensor_2d_async(backend, tensor, data, offset, size, 1, size, size);
  }
-@@ -15032,6 +15050,12 @@ static void ggml_backend_vk_get_tensor_2d_async(ggml_backend_t backend, const gg
+ 
+ static void ggml_backend_vk_get_tensor_2d_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset,
+                                                 size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
++    {
++        ggml_backend_buffer_t b = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
++        if (b && ggml_backend_buffer_is_vk(b)) {
++            iq3pack::on_access(((ggml_backend_vk_buffer_context *) b->context)->dev_buffer);
++        }
++    }
+     VK_LOG_DEBUG("ggml_backend_vk_get_tensor_2d_async(" << size << ", " << n_copies << ")");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+     GGML_ASSERT((tensor->buffer->buft == ggml_backend_vk_get_default_buffer_type(backend) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
+@@ -15032,11 +15075,29 @@ static void ggml_backend_vk_get_tensor_2d_async(ggml_backend_t backend, const gg
  }
  
  static void ggml_backend_vk_get_tensor_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
@@ -683,7 +867,24 @@ index 34be7d6..394dc3a 100644
      VK_LOG_DEBUG("ggml_backend_vk_get_tensor_async(" << size << ")");
      ggml_backend_vk_get_tensor_2d_async(backend, tensor, data, offset, size, 1, size, size);
  }
-@@ -16551,6 +16575,10 @@ static void ggml_backend_vk_graph_skip_next_prefix(ggml_backend_t backend, bool
+ 
+ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst, const ggml_tensor * src, ggml_tensor * dst) {
++    {
++        ggml_backend_buffer_t b = dst->view_src ? dst->view_src->buffer : dst->buffer;
++        if (b && ggml_backend_buffer_is_vk(b)) {
++            iq3pack::on_access(((ggml_backend_vk_buffer_context *) b->context)->dev_buffer);
++        }
++    }
++    {
++        ggml_backend_buffer_t b = src->view_src ? src->view_src->buffer : src->buffer;
++        if (b && ggml_backend_buffer_is_vk(b)) {
++            iq3pack::on_access(((ggml_backend_vk_buffer_context *) b->context)->dev_buffer);
++        }
++    }
+     VK_LOG_DEBUG("ggml_backend_vk_cpy_tensor_async(" << src << " -> " << dst << ", size=" << ggml_nbytes(src) << ")");
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend_dst->context;
+ 
+@@ -16551,6 +16612,10 @@ static void ggml_backend_vk_graph_skip_next_prefix(ggml_backend_t backend, bool
  }
  
  static void ggml_backend_vk_graph_prerecord(ggml_backend_t backend, ggml_cgraph * cgraph) {
@@ -694,7 +895,7 @@ index 34be7d6..394dc3a 100644
      ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
      if (!ctx->prerec_enabled || !ctx->alt_bank_initialized ||
          vk_perf_logger_enabled || ctx->device->serialize_submissions ||
-@@ -16634,6 +16662,8 @@ static enum ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, gg
+@@ -16634,6 +16699,8 @@ static enum ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, gg
  
      const uint64_t _gc_t0 = g_vk_cpu_prof.enabled ? vk_rdtsc() : 0;
  
