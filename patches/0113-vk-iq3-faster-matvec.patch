@@ -4,7 +4,7 @@ and a self-check against today's shader that turns the feature off on any mismat
 
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h b/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h
 new file mode 100644
-index 0000000..71d5914
+index 0000000..0866661
 --- /dev/null
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan-iq3pack.h
 @@ -0,0 +1,718 @@
@@ -477,8 +477,8 @@ index 0000000..71d5914
 +    for (int i = 0; i < cgraph->n_nodes; i++) {
 +        const ggml_tensor * node = cgraph->nodes[i];
 +        if (node->op == GGML_OP_NONE || node->op == GGML_OP_RESHAPE || node->op == GGML_OP_VIEW ||
-+            node->op == GGML_OP_PERMUTE || node->op == GGML_OP_TRANSPOSE) {
-+            continue;
++            node->op == GGML_OP_PERMUTE || node->op == GGML_OP_TRANSPOSE || ggml_is_empty(node)) {
++            continue;                            // an empty step (0 columns) reads nothing and is never run
 +        }
 +        for (int s = 0; s < GGML_MAX_SRC; s++) {
 +            const ggml_tensor * src = node->src[s];
@@ -494,7 +494,7 @@ index 0000000..71d5914
 +                base->ne[2] == 1 && base->ne[3] == 1 && base->ne[0] % 256 == 0 && base->ne[1] % 16 == 0 &&
 +                ggml_is_contiguous(base) && ggml_nbytes(base) <= std::min<uint64_t>(MAX_BYTES, device->properties.limits.maxStorageBufferRange) &&
 +                x && x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) && x->ne[0] == base->ne[0] &&
-+                x->ne[2] == 1 && x->ne[3] == 1 && node->ne[1] <= ggml_vk_mul_mat_vec_max_cols(device);
++                x->ne[2] == 1 && x->ne[3] == 1 && node->ne[1] >= 1 && node->ne[1] <= ggml_vk_mul_mat_vec_max_cols(device);
 +            if (ok && packing) {                     // the repacked shader must exist for this shape
 +                const uint32_t n = (uint32_t) node->ne[1];
 +                vk_pipeline dmmv = ggml_vk_get_dequantize_mul_mat_vec(ctx, GGML_TYPE_IQ3_XXS, GGML_TYPE_F32, n, base->ne[1], base->ne[0]);
