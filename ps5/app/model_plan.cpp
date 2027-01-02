@@ -747,7 +747,7 @@ ModelInfo parse_model_info(Reader r, const std::string & path, uint64_t file_byt
         }
     } else if ((m.arch == "glm5-next" || m.arch == "deepseek32" || m.arch == "glm-dsa" ||
                 m.arch == "kimi-k31" || m.arch == "dots3note" || m.arch == "mistral-large4" ||
-                m.arch == "minimax-m3" || m.arch == "hy_v4") &&
+                m.arch == "minimax-m3" || m.arch == "hy_v4" || m.arch == "nemochonk") &&
                idx_dim > 0 && idx_top_k > 0) {
         const auto     idx_types            = arrs.find(a + "attention.indexer.types");
         const bool     has_idx_types_scalar = idx_types == arrs.end() && ints.count(a + "attention.indexer.types");
@@ -1367,12 +1367,22 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     // Reuse the ordinary planner so streamed plans still account for flash scratch,
     // mixed KV types, recurrent state and the caller's context and cache choices.
     if (!p.fits && m.ok && m.decision.empty() && m.n_expert >= 8 && m.file_bytes / kGiB > budget_gib) {
-        const bool rows = m.arch == "qwen4exp";
+        const bool nano = m.arch == "nemochonk";
+        const bool rows = m.arch == "qwen4exp" || nano;
         // Estimates from the streamed builds. Keep the projector resident and
         // leave 512 MiB outside the expert cache for transient allocations.
         const double full = p.weights_gib;
-        p.weights_gib = (rows ? 1.6 : std::min(m.file_bytes / kGiB * 0.25, 2.5)) + m.mmproj_bytes / kGiB;
+        p.weights_gib = (nano ? 2.75 : rows ? 1.6 : std::min(m.file_bytes / kGiB * 0.25, 2.5)) + m.mmproj_bytes / kGiB;
+        if (nano) {
+            // 512 experts a layer, 10 a token, and ISTA's files mix expert types: the cache keeps 160 slots
+            // (16 tokens) for each of the 12 kinds of layer, about 4 GiB, so the ubatch stays at 16.
+            p.ubatch = std::min(p.ubatch, 16u);
+            ctx_cap  = std::min(ctx_cap, 32768u);
+        }
         for (double min_cache : {4.0, 1.5}) {
+            if (nano && min_cache < 4.0) {
+                break;
+            }
             try_fit(kv_force, p.ubatch, base_reserve, budget_gib - min_cache - 0.5, p);
             if (p.fits) {
                 const double free_gib = budget_gib - p.total_gib - 0.5;
@@ -1478,7 +1488,7 @@ Plan plan_model(const ModelInfo & m, double budget_gib, uint32_t ctx_cap, const 
     }
     if (p.moe_stream) {
         p.args.insert(p.args.end(), { "--moe-stream", "--moe-cache-mib", std::to_string(p.moe_cache_mib) });
-        if (p.stream_rows) {
+        if (p.stream_rows && m.arch != "nemochonk") {
             const char * draft = p.kv_type == "f16" ? "f16" : "q8_0";
             p.args.insert(p.args.end(), { "-ctkd", draft, "-ctvd", draft });
         }

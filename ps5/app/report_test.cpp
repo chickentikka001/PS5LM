@@ -36,7 +36,7 @@ int main() {
     expect("22:56:01 ps5lm-app: arg --api-key\n22:56:01 ps5lm-app: arg hunter2\n22:56:01 ps5lm-app: arg --port",
            "22:56:01 ps5lm-app: arg --api-key\n22:56:01 ps5lm-app: arg [removed]\n22:56:01 ps5lm-app: arg --port");
     expect("--hf-token\nhf_abcdefghijklmnopqrstuvwxyz0123456789\n-m\nx.gguf", "--hf-token\n[removed]\n-m\nx.gguf");
-    expect("--api-key-file /data/PS5LM-MiniCPM/key.txt", "--api-key-file [removed]");
+    expect("--api-key-file /data/PS5LM-Nano/key.txt", "--api-key-file [removed]");
     // Several keys, and punctuation inside one.
     expect("--api-key first,second;third --port 8081", "--api-key [removed] --port 8081");
     expect("password=ab,cd;ef)g next", "password=[removed] next");
@@ -82,9 +82,9 @@ int main() {
     in.created = "2026-10-23 14:32";
     in.version = "0.9.2";
     in.firmware = "13.60 (0x13600000)";
-    in.storage = "/data/PS5LM-MiniCPM, full storage";
-    in.drives = { "Internal storage: 120.4 of 825.0 GiB free, models in /data/PS5LM-MiniCPM/models" };
-    in.args = { "-m", "/data/PS5LM-MiniCPM/models/x.gguf", "--api-key", "topsecret" };
+    in.storage = "/data/PS5LM-Nano, full storage";
+    in.drives = { "Internal storage: 120.4 of 825.0 GiB free, models in /data/PS5LM-Nano/models" };
+    in.args = { "-m", "/data/PS5LM-Nano/models/x.gguf", "--api-key", "topsecret" };
     in.ports = ps5lm::report_ports();
     in.open_ports = { 9021, 8081 };
     in.settings_json = "{\"ctx_cap\": 65536}";

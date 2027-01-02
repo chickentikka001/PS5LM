@@ -7,9 +7,9 @@
   "attribute": 0,
   "attribute2": 0,
   "attribute3": 4194304,
-  "conceptId": "99578",
+  "conceptId": "99579",
   "contentBadgeType": 1,
-  "contentId": "UP9000-PPSA99578_00-PS5LMMINICPM0001",
+  "contentId": "UP9000-PPSA99579_00-PS5LMNEMONANO001",
   "contentVersion": "01.013.000",
   "downloadDataSize": 16384,
   "gameIntent": {
@@ -25,7 +25,7 @@
   "localizedParameters": {
     "defaultLanguage": "en-US",
     "en-US": {
-      "titleName": "PS5LM MiniCPM"
+      "titleName": "PS5LM Nano"
     }
   },
   "masterVersion": "01.00",
@@ -36,6 +36,6 @@
   },
   "requiredSystemSoftwareVersion": "0x0000000000000000",
   "sdkVersion": "0x0000000000000000",
-  "titleId": "PPSA99578",
+  "titleId": "PPSA99579",
   "versionFileUri": ""
 }
