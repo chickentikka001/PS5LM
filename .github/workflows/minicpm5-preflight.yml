@@ -1,0 +1,46 @@
+name: MiniCPM5 integration preflight
+on:
+  push:
+    branches: [minicpm5-cloud-preflight]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  patch-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Create clean upstream checkout at MiniCPM5 revision
+        run: |
+          git clone --filter=blob:none https://github.com/ggml-org/llama.cpp.git /tmp/llama-minicpm5
+          git -C /tmp/llama-minicpm5 fetch --depth 1 origin e18d1b21505423004e48b85403e3c699407e97c1
+          git -C /tmp/llama-minicpm5 checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/llama-minicpm5 rev-parse HEAD)" = "e18d1b21505423004e48b85403e3c699407e97c1"
+      - name: Identify first incompatible PS5LM patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          for patch in patches/*.patch; do
+            [ -e "$patch" ] || continue
+            echo "::group::Checking $patch"
+            if git -C /tmp/llama-minicpm5 apply --reverse --check "$GITHUB_WORKSPACE/$patch" 2>/dev/null; then
+              echo "Already present: $patch"
+            elif git -C /tmp/llama-minicpm5 apply --check "$GITHUB_WORKSPACE/$patch"; then
+              git -C /tmp/llama-minicpm5 apply "$GITHUB_WORKSPACE/$patch"
+              echo "Applied successfully: $patch"
+            else
+              echo "::error title=First incompatible patch::$patch"
+              echo "Patch does not apply cleanly to upstream e18d1b21505423004e48b85403e3c699407e97c1"
+              exit 1
+            fi
+            echo "::endgroup::"
+          done
+      - name: Verify MiniCPM5 model registration
+        run: |
+          grep -R -n "MINICPM5_MOE" /tmp/llama-minicpm5/include /tmp/llama-minicpm5/src
+          grep -R -n "MiniCPM5MoEForCausalLM" /tmp/llama-minicpm5/conversion

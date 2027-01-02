@@ -278,6 +278,11 @@ index fbe422a27..f001cd2d4 100644
 +    kv->set_input_kq_pos(dst_kv, dst_tok, ubatch);
 +}
 +
+ void llama_kv_cache_context::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool_pos, ggml_tensor * pool_mask, ggml_tensor * tail_idxs,
+         const llama_ubatch * ubatch, uint32_t kpool) const {
+     kv->set_input_kpool(pool_idxs, pool_pos, pool_mask, tail_idxs, ubatch, sinfos[i_cur], kpool, n_kv);
+ }
+ 
  void llama_kv_cache_context::set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const {
      kv->set_input_relative_pos(dst, ubatch, extent);
  }
