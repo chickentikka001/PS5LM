@@ -22,8 +22,25 @@ jobs:
           git -C third_party/llama.cpp fetch --depth 1 https://github.com/ggml-org/llama.cpp.git e18d1b21505423004e48b85403e3c699407e97c1
           git -C third_party/llama.cpp checkout --detach FETCH_HEAD
           test "$(git -C third_party/llama.cpp rev-parse HEAD)" = "e18d1b21505423004e48b85403e3c699407e97c1"
-      - name: Apply complete existing PS5LM patch stack without fuzz
-        run: scripts/apply-patches.sh third_party/llama.cpp patches/*.patch
+      - name: Identify first incompatible PS5LM patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          for patch in patches/*.patch; do
+            [ -e "$patch" ] || continue
+            echo "::group::Checking $patch"
+            if git -C third_party/llama.cpp apply --reverse --check "$GITHUB_WORKSPACE/$patch" 2>/dev/null; then
+              echo "Already present: $patch"
+            elif git -C third_party/llama.cpp apply --check "$GITHUB_WORKSPACE/$patch"; then
+              git -C third_party/llama.cpp apply "$GITHUB_WORKSPACE/$patch"
+              echo "Applied successfully: $patch"
+            else
+              echo "::error title=First incompatible patch::$patch"
+              echo "Patch does not apply cleanly to upstream e18d1b21505423004e48b85403e3c699407e97c1"
+              exit 1
+            fi
+            echo "::endgroup::"
+          done
       - name: Verify MiniCPM5 model registration
         run: |
           grep -R -n "MINICPM5_MOE" third_party/llama.cpp/include third_party/llama.cpp/src
