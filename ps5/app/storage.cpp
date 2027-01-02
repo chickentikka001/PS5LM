@@ -29,13 +29,13 @@ std::string read_param() {
 }  // namespace
 
 std::string title_id() {
-    // "titleId": "PPSA99576"
+    // "titleId": "PPSA99578"
     const std::string json = read_param();
     const size_t key = json.find("\"titleId\"");
     const size_t colon = key == std::string::npos ? key : json.find(':', key);
     const size_t open = colon == std::string::npos ? colon : json.find('"', colon);
     const size_t close = open == std::string::npos ? open : json.find('"', open + 1);
-    return close == std::string::npos ? "PPSA99576" : json.substr(open + 1, close - open - 1);
+    return close == std::string::npos ? "PPSA99578" : json.substr(open + 1, close - open - 1);
 }
 
 void find_sandbox(const std::string & title) {

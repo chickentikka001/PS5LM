@@ -7,9 +7,9 @@
   "attribute": 0,
   "attribute2": 0,
   "attribute3": 4194304,
-  "conceptId": "99576",
+  "conceptId": "99578",
   "contentBadgeType": 1,
-  "contentId": "UP9000-PPSA99576_00-PS5LMGLIMMER0001",
+  "contentId": "UP9000-PPSA99578_00-PS5LMMINICPM0001",
   "contentVersion": "01.013.000",
   "downloadDataSize": 16384,
   "gameIntent": {
@@ -25,7 +25,7 @@
   "localizedParameters": {
     "defaultLanguage": "en-US",
     "en-US": {
-      "titleName": "PS5LM Glimmer"
+      "titleName": "PS5LM MiniCPM"
     }
   },
   "masterVersion": "01.00",
@@ -36,6 +36,6 @@
   },
   "requiredSystemSoftwareVersion": "0x0000000000000000",
   "sdkVersion": "0x0000000000000000",
-  "titleId": "PPSA99576",
+  "titleId": "PPSA99578",
   "versionFileUri": ""
 }

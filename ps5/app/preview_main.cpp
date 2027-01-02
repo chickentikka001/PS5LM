@@ -67,7 +67,7 @@ ps5lm::Live sample(float seconds, bool generating) {
     L.ctx         = 65536;
     L.kv_type     = "q4_0";
     L.kv_gib      = 1.13;
-    L.model_file  = "/data/PS5LM-Glimmer/models/Qwen3.8-27B-UD-Q2_K_XL.gguf";
+    L.model_file  = "/data/PS5LM-MiniCPM/models/Qwen3.8-27B-UD-Q2_K_XL.gguf";
     L.plan        = "64k context, q4_0 cache: 11.3 of 11.4 GiB";
     L.args = { "-m", L.model_file, "-ngl", "999", "-fit", "off", "-lm", "none", "-c", "65536", "-fa", "on",
                "-ctk", "q4_0", "-ctv", "q4_0", "-b", "256", "-ub", "64", "-np", "1", "-ctxcp", "1", "-cram", "0",
@@ -81,7 +81,7 @@ ps5lm::Live sample(float seconds, bool generating) {
     L.temps = { { "cpu", 54 }, { "soc0", 61 }, { "soc1", 60 }, { "soc2", 59 }, { "soc3", 62 }, { "soc4", 61 },
                 { "soc5", 60 }, { "soc6", 58 } };
     L.cpu_ghz     = 3.5f;
-    L.drives = { { "Internal storage", "/data/PS5LM-Glimmer/models", 8, 825 }, { "M.2 drive", "/mnt/ext0/PS5LM/models", 1520, 1863 }, { "USB drive", "/mnt/usb0/PS5LM/models", 455, 477 } };
+    L.drives = { { "Internal storage", "/data/PS5LM-MiniCPM/models", 8, 825 }, { "M.2 drive", "/mnt/ext0/PS5LM/models", 1520, 1863 }, { "USB drive", "/mnt/usb0/PS5LM/models", 455, 477 } };
     L.pool_gib    = 11.44;
     L.free_gib    = 0.31;
     L.heap_gib    = 0.76;
@@ -137,7 +137,7 @@ ps5lm::Live sample(float seconds, bool generating) {
     const double sizes[] = { 5.77, 7.80, 6.77, 9.15, 11.3 };
     for (int i = 0; i < 5; ++i) {
         ps5lm::ModelRow m;
-        m.file = std::string("/data/PS5LM-Glimmer/models/") + files[i] + ".gguf";
+        m.file = std::string("/data/PS5LM-MiniCPM/models/") + files[i] + ".gguf";
         m.drive = "Internal storage";
         m.label = files[i];
         m.plan = plans[i];
@@ -165,7 +165,7 @@ ps5lm::Live sample(float seconds, bool generating) {
     L.models[0].decision = "";
     {
         ps5lm::ModelRow d;
-        d.file = "/data/PS5LM-Glimmer/models/d1-omni-600M-BF16.gguf";
+        d.file = "/data/PS5LM-MiniCPM/models/d1-omni-600M-BF16.gguf";
         d.label = "d1-omni-600M-BF16";
         d.plan = "decision model (lfm2-d1-omni), 4k context, f16 cache, images: 2.9 of 11.0 GiB";
         d.decision = "lfm2-d1-omni";
@@ -258,7 +258,7 @@ int main(int argc, char ** argv) {
     hui::save::ensure_directory(out);
     ps5lm::Dashboard dash(fonts);
     ps5lm::Settings settings;
-    settings.default_model = "/data/PS5LM-Glimmer/models/Qwen3.8-27B-UD-Q2_K_XL.gguf";
+    settings.default_model = "/data/PS5LM-MiniCPM/models/Qwen3.8-27B-UD-Q2_K_XL.gguf";
     dash.set_settings(settings);
     std::vector<std::string> app_log, llama_log;
     for (int i = 0; i < 60; ++i) {
@@ -296,7 +296,7 @@ int main(int argc, char ** argv) {
         ps5lm::Download d;
         d.repo = "unsloth/Qwen3.8-27B-GGUF";
         d.file = "Qwen3.8-27B-UD-IQ2_XXS.gguf";
-        d.dir = "/data/PS5LM-Glimmer/models";
+        d.dir = "/data/PS5LM-MiniCPM/models";
         d.bytes = (uint64_t) (6.8 * 1073741824.0);
         d.done = (uint64_t) (2.5 * 1073741824.0);
         d.state = ps5lm::DownloadState::running;
@@ -319,10 +319,10 @@ int main(int argc, char ** argv) {
         mv.downloads.push_back(d);
         d.file = "SmolLM2-135M-Instruct-F16.gguf";
         d.repo = "unsloth/SmolLM2-135M-Instruct-GGUF";
-        d.dir = "/data/PS5LM-Glimmer/models";
+        d.dir = "/data/PS5LM-MiniCPM/models";
         d.bytes = d.done = 270885952;
         d.state = ps5lm::DownloadState::done;
-        d.note = "Saved to /data/PS5LM-Glimmer/models/SmolLM2-135M-Instruct-F16.gguf";
+        d.note = "Saved to /data/PS5LM-MiniCPM/models/SmolLM2-135M-Instruct-F16.gguf";
         mv.downloads.push_back(d);
     }
     dash.set_market(mv);
@@ -478,7 +478,7 @@ int main(int argc, char ** argv) {
     step(30, press(A::confirm), false);
     shot("19-settings-report-dialog");
     step(20, press(A::back), false);
-    dash.set_report_status(false, "Saved to /data/PS5LM-Glimmer/debug-report.txt and /mnt/usb0/PS5LM-debug-report.txt, 214 KB");
+    dash.set_report_status(false, "Saved to /data/PS5LM-MiniCPM/debug-report.txt and /mnt/usb0/PS5LM-debug-report.txt, 214 KB");
     step(20, {}, false);
     shot("19-settings-report-saved");
     step(20, press(A::back), false);

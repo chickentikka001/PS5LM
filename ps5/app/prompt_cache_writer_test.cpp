@@ -516,13 +516,13 @@ int main() {
 
     // 7b. Aborting an in-flight channel with op=3 must allow immediate subsequent op=0..2 transfer.
     {
-        assert(ps5lm_prompt_cache_write_ex(0, 0, "/data/PS5LM-Glimmer/cache/prompts/abort_reuse.seq.part", nullptr, 0) == 1);
-        assert(ps5lm_prompt_cache_write_ex(0, 1, "/data/PS5LM-Glimmer/cache/prompts/abort_reuse.seq.part", "partial", 7) == 1);
-        assert(ps5lm_prompt_cache_write_ex(0, 3, "/data/PS5LM-Glimmer/cache/prompts/abort_reuse.seq.part", nullptr, 0) == 1);
-        assert(ps5lm_prompt_cache_write_ex(0, 0, "/data/PS5LM-Glimmer/cache/prompts/after_abort.seq.part", nullptr, 0) == 1);
-        assert(ps5lm_prompt_cache_write_ex(0, 1, "/data/PS5LM-Glimmer/cache/prompts/after_abort.seq.part", "fresh-ok", 8) == 1);
-        assert(ps5lm_prompt_cache_write_ex(0, 2, "/data/PS5LM-Glimmer/cache/prompts/after_abort.seq.part", nullptr, 0) == 1);
-        assert(server.file_bytes("/data/PS5LM-Glimmer/cache/prompts/after_abort.seq.part") == "fresh-ok");
+        assert(ps5lm_prompt_cache_write_ex(0, 0, "/data/PS5LM-MiniCPM/cache/prompts/abort_reuse.seq.part", nullptr, 0) == 1);
+        assert(ps5lm_prompt_cache_write_ex(0, 1, "/data/PS5LM-MiniCPM/cache/prompts/abort_reuse.seq.part", "partial", 7) == 1);
+        assert(ps5lm_prompt_cache_write_ex(0, 3, "/data/PS5LM-MiniCPM/cache/prompts/abort_reuse.seq.part", nullptr, 0) == 1);
+        assert(ps5lm_prompt_cache_write_ex(0, 0, "/data/PS5LM-MiniCPM/cache/prompts/after_abort.seq.part", nullptr, 0) == 1);
+        assert(ps5lm_prompt_cache_write_ex(0, 1, "/data/PS5LM-MiniCPM/cache/prompts/after_abort.seq.part", "fresh-ok", 8) == 1);
+        assert(ps5lm_prompt_cache_write_ex(0, 2, "/data/PS5LM-MiniCPM/cache/prompts/after_abort.seq.part", nullptr, 0) == 1);
+        assert(server.file_bytes("/data/PS5LM-MiniCPM/cache/prompts/after_abort.seq.part") == "fresh-ok");
     }
 
     // 8. prompt_cache_writer passes prefer_own=true and falls back cleanly when server returns 502 to SITE PS5W.

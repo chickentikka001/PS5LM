@@ -69,7 +69,7 @@ void space(const char * path, double * free, double * total) {
 // not exported to titles, so the space comes from ps5-exporter, a payload.
 // /data is /user/data. Without the exporter the space is unknown (total 0).
 std::vector<Drive> drives_from_metrics(const std::string & text) {
-    std::vector<Drive> out = { { "Internal storage", "/data/PS5LM-Glimmer/models" } };
+    std::vector<Drive> out = { { "Internal storage", "/data/PS5LM-MiniCPM/models" } };
     const std::string key = "ps5_filesystem_size_bytes{mountpoint=\"";
     for (size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + 1)) {
         const size_t from = at + key.size();

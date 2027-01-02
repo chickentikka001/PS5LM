@@ -9,7 +9,7 @@
 #include <string.h>
 
 #ifndef TITLE_ID
-#error "build with -DTITLE_ID=\"PPSA99576\""
+#error "build with -DTITLE_ID=\"PPSA99578\""
 #endif
 
 typedef struct {
